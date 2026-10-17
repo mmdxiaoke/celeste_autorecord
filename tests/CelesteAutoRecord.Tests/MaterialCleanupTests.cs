@@ -1,0 +1,77 @@
+using CelesteAutoRecord.Core;
+
+internal static partial class Program
+{
+    private static async Task ClearMaterials()
+    {
+        (RecorderConfig Config, RunManifest Run, MapRecording Map, string Job, string Raw, string Final) Fixture(string state = "completed")
+        {
+            var options = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "cleanup-" + Guid.NewGuid().ToString("N")),
+                FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath };
+            var run = new RunManifest { OutputDirectory = options.OutputDirectory, RecordingStopped = true, RawFiles = ["0.mkv"] };
+            run.Directory = IntervalSources.RunDirectory(run.OutputDirectory, run.Id);
+            Directory.CreateDirectory(Path.Combine(run.Directory, "raw")); var raw = Path.Combine(run.Directory, "raw", "0.mkv"); File.Copy(fixture, raw);
+            var ledger = new SegmentLedger(run); Apply(ledger, GameEventKind.MapStart, 0); Apply(ledger, GameEventKind.Complete, 1);
+            var map = ledger.Current!; var final = Path.Combine(run.OutputDirectory, "Completed", map.Id + ".mkv");
+            Directory.CreateDirectory(Path.GetDirectoryName(final)!); File.Copy(fixture, final); map.FinalPath = final;
+            JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
+            var job = BackgroundProcessing.Prepare(run, map, options);
+            JsonFiles.Save(BackgroundProcessing.StatusPath(job), new ProcessingStatus { State = state, FinalPath = final, FinalFile = MediaFileStamp.Read(final) });
+            return (options, run, map, job, raw, final);
+        }
+        async Task Blocked(RecorderConfig options, string raw, string reason)
+        {
+            var blocked = false;
+            try { await MaterialCleanup.ClearAsync(options); }
+            catch (CleanupBlockedException ex) { blocked = ex.Reason == reason; }
+            catch (InvalidDataException) { blocked = reason == "unsafe"; }
+            Check(blocked && File.Exists(raw), "Material cleanup did not reject " + reason + " before deleting sources.");
+        }
+        foreach (var state in new[] { "failed", "pending", "cutting" }) {
+            var f = Fixture(state); await Blocked(f.Config, f.Raw, state == "failed" ? "failed" : "unfinished");
+        }
+        var locked = Fixture();
+        using (var held = new FileStream(Path.Combine(locked.Run.OutputDirectory, ".autorecord", "processing.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            await Blocked(locked.Config, locked.Raw, "busy");
+        using (var held = new FileStream(Path.Combine(Path.GetDirectoryName(locked.Job)!, "worker.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            await Blocked(locked.Config, locked.Raw, "busy");
+        var unfinished = Fixture();
+        unfinished.Run.Maps.Add(new MapRecording { Key = "unfinished", Sid = "other" });
+        JsonFiles.Save(Path.Combine(unfinished.Run.Directory, "session.json"), unfinished.Run);
+        await Blocked(unfinished.Config, unfinished.Raw, "unfinished");
+        var invalid = Fixture(); invalid.Run.RawFiles = ["../../outside.mkv"];
+        JsonFiles.Save(Path.Combine(invalid.Run.Directory, "session.json"), invalid.Run);
+        await Blocked(invalid.Config, invalid.Raw, "unsafe");
+        var changed = Fixture(); File.AppendAllText(changed.Final, "modified");
+        await Blocked(changed.Config, changed.Raw, "unsafe");
+        var missing = Fixture(); File.Delete(missing.Final); await Blocked(missing.Config, missing.Raw, "unfinished");
+        var success = Fixture();
+        var clips = Path.Combine(success.Run.Directory, "clips"); Directory.CreateDirectory(clips); File.WriteAllText(Path.Combine(clips, "old.mkv"), "snapshot");
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(success.Job)!, "verified.mkv"), "intermediate");
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(success.Job)!, "graph_test.txt"), "graph");
+        var cache = Path.Combine(success.Run.Directory, "merge", success.Map.Id, "checkpoints"); Directory.CreateDirectory(cache);
+        File.WriteAllText(Path.Combine(cache, "encoded_test.mkv"), "retry cache");
+        File.WriteAllText(Path.Combine(cache, "detection.json"), "{}");
+        var hash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(success.Final));
+        var result = await MaterialCleanup.ClearAsync(success.Config);
+        Check(result.Files == 5 && !File.Exists(success.Raw) && Directory.GetFiles(clips).Length == 0 &&
+            !File.Exists(Path.Combine(cache, "encoded_test.mkv")) && File.Exists(Path.Combine(cache, "detection.json")) &&
+            File.Exists(success.Job) && File.Exists(BackgroundProcessing.StatusPath(success.Job)) && File.Exists(Path.Combine(success.Run.Directory, "session.json")) &&
+            hash.SequenceEqual(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(success.Final))),
+            "Cleanup lost a completed video/manifest/status or left source/intermediate materials behind.");
+        Check((await MaterialCleanup.ClearAsync(success.Config)).Files == 0, "Repeated cleanup was not idempotent.");
+        var resumed = Fixture();
+        resumed.Map.Completed = false; resumed.Map.Suspended = resumed.Map.Exited = true; resumed.Map.FinalPath = null;
+        JsonFiles.Save(Path.Combine(resumed.Run.Directory, "session.json"), resumed.Run); File.Delete(resumed.Job);
+        var finalRun = new RunManifest { OutputDirectory = resumed.Config.OutputDirectory, RecordingStopped = true };
+        finalRun.Directory = IntervalSources.RunDirectory(finalRun.OutputDirectory, finalRun.Id); Directory.CreateDirectory(finalRun.Directory);
+        var finalMap = new MapRecording { Sid = resumed.Map.Sid, RouteId = resumed.Map.RouteId, SaveSlot = resumed.Map.SaveSlot,
+            Completed = true, PrefixClips = resumed.Map.SuccessfulClips.ToList(), FinalPath = Path.Combine(finalRun.OutputDirectory, "Completed", "resumed.mkv") };
+        File.Copy(fixture, finalMap.FinalPath); finalRun.Maps.Add(finalMap);
+        JsonFiles.Save(Path.Combine(finalRun.Directory, "session.json"), finalRun);
+        var finalJob = BackgroundProcessing.Prepare(finalRun, finalMap, resumed.Config);
+        JsonFiles.Save(BackgroundProcessing.StatusPath(finalJob), new ProcessingStatus { State = "completed", FinalPath = finalMap.FinalPath, FinalFile = MediaFileStamp.Read(finalMap.FinalPath) });
+        Check((await MaterialCleanup.ClearAsync(resumed.Config)).Files == 1 && !File.Exists(resumed.Raw) && File.Exists(finalMap.FinalPath),
+            "Verified continuation coverage did not release its earlier source materials.");
+    }
+}

@@ -1,0 +1,40 @@
+using Celeste.Mod;
+using Microsoft.Xna.Framework.Input;
+
+namespace CelesteAutoRecord.Mod;
+
+public enum RecordingMode { ModeA, ModeB }
+
+public sealed class AutoRecordSettings : EverestModuleSettings
+{
+    [SettingName("AUTORECORD_TOGGLE_KEY")]
+    [DefaultButtonBinding(new Buttons[] { }, new[] { Keys.LeftControl, Keys.O })]
+    public ButtonBinding RecordingCombination { get; set; } = new() { Keys = [Keys.LeftControl, Keys.O], Buttons = [] };
+    [SettingName("AUTORECORD_FINISH_KEY")]
+    [DefaultButtonBinding(new Buttons[] { }, new[] { Keys.LeftControl, Keys.F })]
+    public ButtonBinding FinishCombination { get; set; } = new() { Keys = [Keys.LeftControl, Keys.F], Buttons = [] };
+    [SettingName("AUTORECORD_MANUAL_KEY")]
+    [DefaultButtonBinding(new Buttons[] { }, new[] { Keys.LeftControl, Keys.P })]
+    public ButtonBinding ManualCheckpointCombination { get; set; } = new() { Keys = [Keys.LeftControl, Keys.P], Buttons = [] };
+    [SettingName("AUTORECORD_CLEANUP_KEY")]
+    public ButtonBinding CleanupCombination { get; set; } = new() { Keys = [], Buttons = [] };
+    [SettingName("AUTORECORD_SKIP_SAVED_STATE")]
+    public bool SkipSavedStateRecording { get; set; }
+    [SettingName("AUTORECORD_RECORD_EXCLUDED")]
+    public bool RecordMenusAndLobbies { get; set; }
+    [SettingName("AUTORECORD_MINIMAL_DISPLAY")]
+    public bool MinimalDisplay { get; set; } = true;
+    [SettingIgnore]
+    public RecordingMode Mode { get; set; } = RecordingMode.ModeA;
+    // Keep the old YAML property readable so existing players retain their
+    // choice. It serializes the same choice as Mode and has no duplicate menu.
+    [SettingIgnore]
+    public bool UseRespawnPositionJoin {
+        get => Mode == RecordingMode.ModeA;
+        set => Mode = value ? RecordingMode.ModeA : RecordingMode.ModeB;
+    }
+    [SettingName("AUTORECORD_SHOW_STATUS")]
+    public bool ShowStatus { get; set; } = true;
+    [SettingName("AUTORECORD_NOTICES")]
+    public bool ShowNotices { get; set; } = true;
+}

@@ -1,0 +1,17 @@
+.tools/
+**/bin/
+**/obj/
+dist/
+artifacts/
+*.user
+config.json
+local.props
+outputs/
+**/node_modules/
+promo/.hyperframes/
+promo/.thumbnails/
+promo/outputs/
+promo/snapshots/
+promo/work/
+promo/assets/*.wav
+promo/assets/*.mp4

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>CelesteAutoRecord</AssemblyName>
+    <Version>1.1.2</Version>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>CelesteAutoRecord.GameTests</_Parameter1>
+    </AssemblyAttribute>
+    <EmbeddedResource Include="../../mod/Dialog/English.txt" LogicalName="CelesteAutoRecord.Dialog.English.txt" />
+    <Compile Include="../CelesteAutoRecord.Core/*.cs" Link="Core/%(Filename)%(Extension)" />
+    <Reference Include="Celeste"><HintPath>$(CelestePath)/Celeste.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="FNA"><HintPath>$(CelestePath)/FNA.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+  <Target Name="CheckGame" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(CelestePath)/Celeste.dll')" Text="Specify -p:CelestePath=... pointing to an Everest .NET 8 installation." />
+  </Target>
+</Project>
