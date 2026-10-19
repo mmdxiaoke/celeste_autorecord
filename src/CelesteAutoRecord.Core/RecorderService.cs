@@ -10,7 +10,7 @@ public sealed class RecorderService : IAsyncDisposable
         public readonly RecorderConfig Config = config;
         public readonly RunManifest Run = run;
         public readonly IObsClient Obs = obs;
-        public readonly SegmentLedger Ledger = new(run, config.PostRollSeconds, config.DeathGuardMs / 1000.0, config.UseRespawnPositionJoin);
+        public readonly SegmentLedger Ledger = new(run, config.PostRollSeconds, config.DeathGuardMs / 1000.0, config.UseRespawnPositionJoin, config.SuspendAsDeath);
         public readonly MediaExporter Media = new(config);
         public double TimeOffset;
         public bool OwnsRecording;

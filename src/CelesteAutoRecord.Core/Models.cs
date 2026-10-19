@@ -39,6 +39,7 @@ public sealed class RecorderConfig
     public double TelescopeCameraTolerancePixels { get; set; } = 2;
     public bool RemoveTelescopeSegments { get; set; } = true;
     public bool CleanRawAfterExport { get; set; } = true;
+    public bool SuspendAsDeath { get; set; } = true;
     public bool RecordMenusAndLobbies { get; set; }
     public bool RemoveBlackFrames { get; set; } = true;
     public int BlackDetectionProfileVersion { get; set; } = 2;

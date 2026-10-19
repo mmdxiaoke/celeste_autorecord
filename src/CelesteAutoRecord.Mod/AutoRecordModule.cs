@@ -50,6 +50,7 @@ public sealed class AutoRecordModule : EverestModule
     private string toolsDirectory = "";
     private Task? configurationTask;
     private string ConfigPath => Path.Combine(Everest.PathSettings, "AutoRecord", "config.json");
+    internal bool HideRecordingInfo => _Settings is AutoRecordSettings { HideAllWhileRecording: true } && Recorder?.Status.Recording == true;
     public AutoRecordModule() => Instance = this;
     public override void Load()
     {
@@ -99,8 +100,12 @@ public sealed class AutoRecordModule : EverestModule
     }
     private void OnNotice(Notice notice)
     {
-        notices.Enqueue(notice);
-        if (notice.Key == "started") notices.Enqueue(new Notice("manual_hint"));
+        if (HideRecordingInfo) {
+            while (notices.TryDequeue(out _)) { }
+        } else {
+            notices.Enqueue(notice);
+            if (notice.Key == "started") notices.Enqueue(new Notice("manual_hint"));
+        }
         if (notice.Error || notice.Detail.Length > 0) Logger.Log(notice.Error ? LogLevel.Warn : LogLevel.Info, "AutoRecord", notice.Key + ": " + notice.Detail);
     }
     internal bool TryTakeNotice(out Notice? notice) => notices.TryDequeue(out notice);
@@ -117,6 +122,7 @@ public sealed class AutoRecordModule : EverestModule
     {
         base.CreateModMenuSection(menu, inGame, snapshot);
         menu.Add(CreateRecordingModeOption());
+        menu.Add(CreateRetentionOption());
         var configure = new TextMenu.Button(RecorderText.Get("AUTORECORD_CONFIGURE"));
         configure.Disabled = Recorder.Status.State is "connecting" or "stopping" || Recorder.Status.Recording;
         menu.Add(configure.Pressed(OpenConfiguration));
@@ -139,6 +145,22 @@ public sealed class AutoRecordModule : EverestModule
             Settings.Mode == RecordingMode.ModeB ? 1 : 0);
         option.Change(value => Settings.Mode = value == 0 ? RecordingMode.ModeA : RecordingMode.ModeB);
         option.Disabled = Recorder.Status.Recording || Recorder.Status.State is "connecting" or "stopping";
+        return option;
+    }
+    internal TextMenu.OnOff CreateRetentionOption(string? configPath = null)
+    {
+        var path = configPath ?? ConfigPath;
+        var option = new TextMenu.OnOff(RecorderText.Get("AUTORECORD_KEEP_RAW"), false);
+        try { option.Index = RecorderConfig.Load(path, toolsDirectory).CleanRawAfterExport ? 0 : 1; }
+        catch (Exception ex) { option.Disabled = true; OnNotice(new Notice("error", Detail: ex.Message, Error: true)); }
+        option.Change(value => {
+            try {
+                var config = RecorderConfig.Load(path, toolsDirectory);
+                config.CleanRawAfterExport = !value;
+                JsonFiles.Save(path, config);
+            } catch (Exception ex) { option.Index = value ? 0 : 1; OnNotice(new Notice("error", Detail: ex.Message, Error: true)); }
+        });
+        option.Disabled |= Recorder.Status.Recording || Recorder.Status.State is "connecting" or "stopping";
         return option;
     }
     private void OpenConfiguration()
@@ -307,7 +329,7 @@ public sealed class AutoRecordModule : EverestModule
     private void StartVisible(Level level, Player player)
     {
         if (isLobby && !Settings.RecordMenusAndLobbies) return;
-        if (!visibleStart.Ready(GameplayVisibility.CanStart(level, player), RecordClock.Now, died || debugResumeFrom != null ? Recorder.RespawnDelayMs : 0)) return;
+        if (!visibleStart.Ready(GameplayVisibility.CanStart(level, player), RecordClock.Now, died || resuming || debugResumeFrom != null ? Recorder.RespawnDelayMs : 0)) return;
         if (!initialized) {
             initialized = true;
             judgmentGuardActive = false;
@@ -540,7 +562,7 @@ public sealed class AutoRecordModule : EverestModule
                 var source = Info(level);
                 pendingDebugMap = Recorder.Status.Armed ? source : null;
                 // Must precede the OutsideMap scope change: otherwise it would
-                // mark this map abandoned before its live tail was sealed.
+                // mark this map abandoned before its suspension was saved.
                 Recorder.Submit(new GameEvent(GameEventKind.DebugSuspend, source, judgmentGuardActive ? RecordClock.Now : lastGameplayTime));
             } else if (completed || isLobby && !Settings.RecordMenusAndLobbies) pendingDebugMap = null;
             finishConfirmation.Reset();

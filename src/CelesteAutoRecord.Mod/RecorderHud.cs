@@ -20,6 +20,11 @@ public sealed class RecorderHud : Entity
     {
         base.Update();
         module.Tick();
+        if (module.HideRecordingInfo) {
+            messages.Clear();
+            while (module.TryTakeNotice(out _)) { }
+            return;
+        }
         while (module.TryTakeNotice(out var notice)) {
             if (!NoticeVisibility.ShouldShow(notice!, module.Settings.MinimalDisplay)) continue;
             if (notice!.Key == "ended") messages.RemoveAll(m => m.Notice.Key == "finish_confirm");
@@ -30,6 +35,7 @@ public sealed class RecorderHud : Entity
     }
     public override void Render()
     {
+        if (module.HideRecordingInfo) return;
         var y = 36f;
         var status = module.Recorder.Status;
         if (module.Settings.ShowStatus && !module.Settings.MinimalDisplay) {

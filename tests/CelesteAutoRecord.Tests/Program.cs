@@ -34,6 +34,7 @@ internal static partial class Program
             await Test("beta death/save/quit continuation persists position candidates and exports exact frames across raw files", PositionJoinMedia);
             await Test("telescope ranges are excluded across raw files and imported clips with synchronized audio", TelescopeMedia);
             await Test("two persistent save/quit continuations, source isolation, no lost or duplicated footage", Continuations);
+            await Test("F6/save-quit default to death: discard failed tails, persist respawn joins across raw files, retain audio and support legacy opt-out", SuspensionDeaths);
             await Test("visible respawn intervals exclude synthetic black and failed frames", VisibleMedia);
             await Test("crash recovery from pending save metadata", Recover);
             await Test("existing OBS recording is never taken over", ExistingRecording);

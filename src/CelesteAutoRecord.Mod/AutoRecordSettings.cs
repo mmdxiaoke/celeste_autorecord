@@ -24,6 +24,8 @@ public sealed class AutoRecordSettings : EverestModuleSettings
     public bool RecordMenusAndLobbies { get; set; }
     [SettingName("AUTORECORD_MINIMAL_DISPLAY")]
     public bool MinimalDisplay { get; set; } = true;
+    [SettingName("AUTORECORD_HIDE_WHILE_RECORDING")]
+    public bool HideAllWhileRecording { get; set; }
     [SettingIgnore]
     public RecordingMode Mode { get; set; } = RecordingMode.ModeA;
     // Keep the old YAML property readable so existing players retain their

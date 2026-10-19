@@ -5,7 +5,7 @@ internal static partial class Program
 {
     private static Task Boundaries()
     {
-        var ledger = new SegmentLedger(new RunManifest(), 1, 0.05);
+        var ledger = new SegmentLedger(new RunManifest(), 1, 0.05, suspendAsDeath: false);
         Apply(ledger, GameEventKind.MapStart, 0);
         Apply(ledger, GameEventKind.Checkpoint, 10, "B");
         Check(ledger.Current!.Attempts[0].Clip!.RequestedEnd == 10, "Baseline was not journaled.");
@@ -50,12 +50,12 @@ internal static partial class Program
     {
         var route = Guid.NewGuid().ToString("N");
         var map1 = Map() with { RouteId = route, SaveSlot = 3 };
-        var first = ContinuedRun(); var l1 = new SegmentLedger(first, 1);
+        var first = ContinuedRun(); var l1 = new SegmentLedger(first, 1, suspendAsDeath: false);
         l1.Apply(new GameEvent(GameEventKind.MapStart, map1, 0.5), 0.5);
         l1.Apply(new GameEvent(GameEventKind.Collectible, map1, 1.5, "strawberry:A"), 1.5);
         l1.Apply(new GameEvent(GameEventKind.Suspend, map1, 2), 2);
         Publish(first, l1.Current!);
-        var second = ContinuedRun(); var l2 = new SegmentLedger(second, 1);
+        var second = ContinuedRun(); var l2 = new SegmentLedger(second, 1, suspendAsDeath: false);
         var map2 = map1 with { Key = "visit2", Resuming = true, Partial = true };
         l2.Apply(new GameEvent(GameEventKind.MapStart, map2, 4), 4);
         Check(await ContinuationStore.ImportAsync(second, l2.Current!, map2, default), "First visit not restored.");
@@ -137,7 +137,8 @@ internal static partial class Program
         service.SetLocation(CaptureLocation.GameplayMap);
         var started = NoticeTask(service,"started"); service.Toggle(); await started.WaitAsync(TimeSpan.FromSeconds(10));
         var map = Map("first") with { RouteId=Guid.NewGuid().ToString("N"), SaveSlot=5 };
-        service.Submit(new GameEvent(GameEventKind.MapStart,map,RecordClock.Now)); await Task.Delay(150);
+        service.Submit(new GameEvent(GameEventKind.MapStart,map,RecordClock.Now)); await Task.Delay(70);
+        service.Submit(new GameEvent(GameEventKind.ManualCheckpoint,map,RecordClock.Now)); await Task.Delay(80);
         service.Submit(new GameEvent(GameEventKind.Suspend,map,RecordClock.Now));
         await WaitFor(()=>fake.Stops>=1 && !service.Status.Recording);
         Check(fake.Starts==1,"Default policy started an empty project after suspension.");
@@ -176,7 +177,7 @@ internal static partial class Program
     }
     private static async Task SafeCleanup()
     {
-        var source=ContinuedRun(); var ledger=new SegmentLedger(source);
+        var source=ContinuedRun(); var ledger=new SegmentLedger(source, suspendAsDeath: false);
         Apply(ledger,GameEventKind.MapStart,0); Apply(ledger,GameEventKind.Suspend,1);
         var other=new MapRecording { Key="unrelated", Sid="unrelated", Attempts=[new Attempt { Clip=new SavedClip { Start=2, RequestedEnd=3, SourceRunId=source.Id } }] }; source.Maps.Add(other); Publish(source,ledger.Current!);
         var final=ContinuedRun(); var map=new MapRecording { Completed=true, PrefixClips=ledger.Current!.SuccessfulClips.ToList(), Sid=ledger.Current.Sid, FinalPath=fixture }; final.Maps.Add(map);

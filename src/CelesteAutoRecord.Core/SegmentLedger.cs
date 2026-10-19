@@ -2,7 +2,7 @@ namespace CelesteAutoRecord.Core;
 
 // This class is driven by ordered, timestamped game events; OBS latency cannot
 // move the start of an attempt or change which earlier attempt owns a clip.
-public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, double deathGuardSeconds = 1.0 / 60, bool useRespawnPositionJoin = false)
+public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, double deathGuardSeconds = 1.0 / 60, bool useRespawnPositionJoin = false, bool suspendAsDeath = true)
 {
     public MapRecording? Current { get; private set; }
     public RunManifest Run => run;
@@ -94,10 +94,15 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
             case GameEventKind.Suspend:
             case GameEventKind.DebugSuspend:
                 var practiceSuspended = JudgmentsPaused;
+                // Persist the same bounded tail/candidates as a real death.
+                // An already dead life keeps its original death/search window.
+                var suspended = suspendAsDeath && attempt is { Alive: true }
+                    ? Apply(evt with { Kind = GameEventKind.Death }, time) : null;
                 CloseAllExclusions(time);
                 map.Suspended = map.Exited = true;
                 map.DebugSuspended = evt.Kind == GameEventKind.DebugSuspend;
                 map.ResumeSpawn = evt.Map.Spawn;
+                if (suspendAsDeath) return suspended;
                 if (attempt != null && attempt.Alive && !practiceSuspended) {
                     attempt.PendingEnd = null;
                     attempt.Alive = false;

@@ -59,7 +59,7 @@ internal static partial class Program
         Console.WriteLine("PASS original localization failures reproduced with installed Everest");
 
         var keys = englishText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line[..line.IndexOf('=')]).ToArray();
-        Check(keys.Length == 81, "Expected menu/status/progress/notification keys are missing.");
+        Check(keys.Length == 83, "Expected menu/status/progress/notification keys are missing.");
         foreach (var language in new[] { english, chinese }) {
             Dialog.Language = language;
             foreach (var key in keys) {
@@ -102,7 +102,14 @@ internal static partial class Program
         Check(RecorderText.Get("AUTORECORD_IDLE") == "AutoRecord: OFF", "Early HUD text without a language should be safe.");
         Console.WriteLine("PASS exact reported FormatException reproduced; missing/malformed/early translations now safe");
         TestGameplayAdapter();
-        TestScopeAndDisplay();
+        // Earlier fallback tests deliberately leave Dialog.Language unset.
+        // Native OnOff controls also use the game's ordinary on/off strings.
+        Dialog.Language = chinese;
+        fallbackField.SetValue(null, english);
+        foreach (var (key, value) in new[] { ("OPTIONS_OFF", "Off"), ("OPTIONS_ON", "On") }) {
+            english.Dialog[key] = value; english.Cleaned[key] = value;
+        }
+        TestScopeAndDisplay(evidence);
         TestConfigurationTools(evidence, projectRoot, package);
         Dialog.Language = chinese;
         if (package != null) { TestDebugMapAdapter(evidence, package); TestCompletionEnding(evidence, package); }
@@ -143,7 +150,7 @@ internal static partial class Program
                 using var source=File.OpenRead(Path.Combine(projectRoot,"mod","tools",name)); source.CopyTo(target);
             }
         }
-        var module=new AutoRecordModule { Metadata=new EverestModuleMetadata { Name="CelesteAutoRecord", Version=new Version(1,1,2), PathArchive=package } };
+        var module=new AutoRecordModule { Metadata=new EverestModuleMetadata { Name="CelesteAutoRecord", Version=new Version(1,1,3), PathArchive=package } };
         var tools=module.PrepareToolsAt(settingsRoot);
         foreach(var name in new[]{"Configure.ps1","Setup.ps1"}) Check(File.Exists(Path.Combine(tools,name)),"Production archive extraction lost "+name);
         foreach(var name in new[]{"ffmpeg.exe","ffprobe.exe"}) {
@@ -160,7 +167,7 @@ internal static partial class Program
         }
         var configPath=Path.Combine(settingsRoot,"config with spaces.json");
         var expected=new RecorderConfig { OutputDirectory=Path.Combine(settingsRoot,"export folder"), ObsPort=4477, ObsPassword="fixture-private-password",
-            FfmpegPath=Path.Combine(tools,"ffmpeg.exe"), FfprobePath=Path.Combine(tools,"ffprobe.exe"), BlackPixelThreshold=0.03, BlackPictureThreshold=0.96, CaptureOffsetMs=650, SyncObsClock=false, TelescopeCameraTolerancePixels=3.5, RemoveTelescopeSegments=false, CompletionBufferMs=1250 };
+            FfmpegPath=Path.Combine(tools,"ffmpeg.exe"), FfprobePath=Path.Combine(tools,"ffprobe.exe"), BlackPixelThreshold=0.03, BlackPictureThreshold=0.96, CaptureOffsetMs=650, SyncObsClock=false, TelescopeCameraTolerancePixels=3.5, RemoveTelescopeSegments=false, CompletionBufferMs=1250, SuspendAsDeath=false };
         JsonFiles.Save(configPath,expected);
         var obsPath=Path.Combine(settingsRoot,"obs-fixture.json"); File.WriteAllText(obsPath,"{\"server_enabled\":false}");
         void RunForm(string path, string mode) {
@@ -176,11 +183,11 @@ internal static partial class Program
         var defaultsPath=Path.Combine(settingsRoot,"fresh defaults.json");
         RunForm(defaultsPath,"Save");
         var defaults=RecorderConfig.Load(defaultsPath);
-        Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000,"Fresh configuration form disagrees with the new recording defaults.");
+        Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000 && defaults.SuspendAsDeath && defaults.CleanRawAfterExport,"Fresh configuration form disagrees with the new recording defaults.");
         foreach(var mode in new[]{"Construct","Save"}) RunForm(configPath,mode);
         var saved=RecorderConfig.Load(configPath);
         Check(saved.OutputDirectory==expected.OutputDirectory && saved.ObsPort==4477 && saved.ObsPassword==expected.ObsPassword &&
-            saved.RemoveBlackFrames && saved.BlackPixelThreshold==0.03 && saved.BlackPictureThreshold==0.96 && saved.CaptureOffsetMs==650 && !saved.SyncObsClock && saved.TelescopeCameraTolerancePixels==3.5 && !saved.RemoveTelescopeSegments && saved.CleanRawAfterExport && saved.CompletionBufferMs==1250,"Form save lost OBS, output or advanced timing/black/sync/camera/telescope settings.");
+            saved.RemoveBlackFrames && saved.BlackPixelThreshold==0.03 && saved.BlackPictureThreshold==0.96 && saved.CaptureOffsetMs==650 && !saved.SyncObsClock && saved.TelescopeCameraTolerancePixels==3.5 && !saved.RemoveTelescopeSegments && saved.CleanRawAfterExport && saved.CompletionBufferMs==1250 && !saved.SuspendAsDeath,"Form save lost OBS, output or advanced timing/black/sync/camera/telescope/suspension settings.");
         // Force a child startup failure in the extracted fixture, without ever
         // opening a window or touching the user's configuration/OBS settings.
         File.WriteAllText(Path.Combine(tools,"Configure.ps1"),"Write-Error 'fixture failure fixture-private-password'; exit 7",new System.Text.UTF8Encoding(true));
@@ -279,7 +286,7 @@ internal static partial class Program
     }
 
     private static void SetLanguageField(string name, object? value) => typeof(Language).GetField(name, BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, value);
-    private static void TestScopeAndDisplay()
+    private static void TestScopeAndDisplay(string evidence)
     {
         var settings = new AutoRecordSettings();
         Check(!settings.SkipSavedStateRecording && settings.CleanupCombination.Keys.Count == 0 && settings.CleanupCombination.Buttons.Count == 0,
@@ -302,8 +309,37 @@ internal static partial class Program
             Check(settings.Mode == RecordingMode.ModeB, "Legacy fallback mode was not preserved.");
             option.OnValueChange(0);
             Check(settings.UseRespawnPositionJoin, "Native mode selector did not restore mode A.");
+            var retentionPath = Path.Combine(evidence, "retention", "config.json");
+            Check(modeModule.CreateRetentionOption(retentionPath).Index == 0, "Keep originals did not default off.");
+            JsonFiles.Save(retentionPath, new RecorderConfig { SuspendAsDeath = false, ObsPassword = "fixture-retention-secret", CompletionBufferMs = 1500 });
+            var retention = modeModule.CreateRetentionOption(retentionPath);
+            retention.OnValueChange(true);
+            var retained = RecorderConfig.Load(retentionPath);
+            Check(!retained.CleanRawAfterExport && !retained.SuspendAsDeath && retained.ObsPassword == "fixture-retention-secret" && retained.CompletionBufferMs == 1500 &&
+                modeModule.CreateRetentionOption(retentionPath).Index == 1, "Native retention menu failed to persist or overwrote advanced/connection settings.");
+            retention.OnValueChange(false);
+            Check(RecorderConfig.Load(retentionPath).CleanRawAfterExport && modeModule.CreateRetentionOption(retentionPath).Index == 0,
+                "Turning retention off did not restore the shared cleanup preference.");
+            void Notice(string key) => typeof(AutoRecordModule).GetMethod("OnNotice", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(modeModule, [new Notice(key)]);
+            Notice("armed");
+            typeof(RecorderService).GetField("status", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(modeRecorder, new RecorderStatus(true, true, "recording"));
+            settings.HideAllWhileRecording = true;
+            foreach (var key in new[] { "started", "manual_saved", "finish_confirm", "error", "completed" }) Notice(key);
+            Check(modeModule.HideRecordingInfo && !modeModule.TryTakeNotice(out _), "Recording hide mode retained notices, confirmations or warnings.");
+            Check(modeModule.CreateRetentionOption(retentionPath).Disabled, "Retention menu changed an active capture's cleanup policy.");
+            var hiddenHud = (RecorderHud)RuntimeHelpers.GetUninitializedObject(typeof(RecorderHud));
+            typeof(RecorderHud).GetField("module", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(hiddenHud, modeModule);
+            hiddenHud.Render(); // Hidden render must not touch fonts/graphics, including processing progress.
+            settings.HideAllWhileRecording = false;
+            Check(!modeModule.HideRecordingInfo, "Disabling hide mode did not restore live information.");
+            settings.HideAllWhileRecording = true;
+            typeof(RecorderService).GetField("status", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(modeRecorder, new RecorderStatus(true, false, "waiting"));
+            Notice("completed");
+            Check(!modeModule.HideRecordingInfo && modeModule.TryTakeNotice(out var completed) && completed!.Key == "completed" && !modeModule.TryTakeNotice(out _),
+                "After recording stopped, notifications stayed hidden or suppressed recording notices reappeared.");
+            settings.HideAllWhileRecording = false;
         } finally { modeRecorder.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
-        Check(!settings.RecordMenusAndLobbies && settings.MinimalDisplay, "Capture/minimal display defaults are incorrect.");
+        Check(!settings.RecordMenusAndLobbies && settings.MinimalDisplay && !settings.HideAllWhileRecording, "Capture/minimal/hidden display defaults are incorrect.");
         Check(settings.FinishCombination.Keys.SequenceEqual(new[] { Microsoft.Xna.Framework.Input.Keys.LeftControl, Microsoft.Xna.Framework.Input.Keys.F }), "Default finish chord is not Ctrl+F.");
         var binding = typeof(AutoRecordSettings).GetProperty("FinishCombination")!.GetCustomAttribute<DefaultButtonBindingAttribute>()!;
         Check(binding.Keys.SequenceEqual(settings.FinishCombination.Keys), "Everest finish binding differs from initialized defaults.");

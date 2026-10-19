@@ -56,7 +56,7 @@ internal static partial class Program
         }
         var module = new AutoRecordModule {
             _Settings = new AutoRecordSettings(), _Session = new AutoRecordSession(),
-            Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 2), PathArchive = package }
+            Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 3), PathArchive = package }
         };
         var tools = module.PrepareToolsAt(Path.Combine(evidence, "f6 settings"));
         var config = new RecorderConfig { OutputDirectory = Path.Combine(evidence, "f6 output"),
@@ -281,7 +281,7 @@ internal static partial class Program
         await Ready(() => Count("debug_resumed") == 1);
         await Task.Delay(80); Invoke("AfterUpdate", cancelled);
         var cancelRun = JsonFiles.ReadManifest(Path.Combine(Path.GetDirectoryName(obs.Files.Last())!, "..", "session.json"));
-        Check(cancelRun.Maps.Single().PrefixClips.Count == 2 && !cancelRun.Maps[0].Partial, "F6 cancel dropped earlier footage or marked an unchanged route partial.");
+        Check(cancelRun.Maps.Single().PrefixClips.Count == 1 && !cancelRun.Maps[0].Partial, "F6 cancel kept the failed live tail or marked an unchanged route partial.");
 
         module.SceneTransition(cancelled, editor);
         await Ready(() => Count("debug_suspended") == 2);
@@ -299,7 +299,7 @@ internal static partial class Program
         await Ready(() => Count("debug_resumed") == 2);
         await Task.Delay(80); Invoke("AfterUpdate", teleported);
         var teleportedRun = JsonFiles.ReadManifest(Path.Combine(Path.GetDirectoryName(obs.Files.Last())!, "..", "session.json"));
-        Check(teleportedRun.Maps.Single().PrefixClips.Count == 3 && teleportedRun.Maps[0].Partial,
+        Check(teleportedRun.Maps.Single().PrefixClips.Count == 1 && teleportedRun.Maps[0].Partial,
             "Native F6 teleport lost earlier visits or failed to label the skipped route.");
         var serialized = module.SerializeSession(7); module.DeserializeSession(7, serialized);
         Check(((AutoRecordSession)module._Session).RouteId == original.RouteId, "F6 continuation would not survive a subsequent Save and Quit.");

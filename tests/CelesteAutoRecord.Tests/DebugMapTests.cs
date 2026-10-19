@@ -5,7 +5,7 @@ internal static partial class Program
     private static async Task DebugContinuations()
     {
         var map1 = Map("debug-first") with { RouteId = Guid.NewGuid().ToString("N"), SaveSlot = 2 };
-        var first = ContinuedRun(); var l1 = new SegmentLedger(first, 1);
+        var first = ContinuedRun(); var l1 = new SegmentLedger(first, 1, suspendAsDeath: false);
         l1.Apply(new GameEvent(GameEventKind.MapStart, map1, 0.5), 0.5);
         l1.Apply(new GameEvent(GameEventKind.Collectible, map1, 1, "strawberry:F6"), 1);
         l1.Apply(new GameEvent(GameEventKind.DebugSuspend, map1, 2), 2);
@@ -71,7 +71,8 @@ internal static partial class Program
         service.SetLocation(CaptureLocation.GameplayMap);
         var started = NoticeTask(service, "started"); service.Toggle(); await started.WaitAsync(TimeSpan.FromSeconds(10));
         var source = Map("debug-live") with { RouteId = Guid.NewGuid().ToString("N"), SaveSlot = 6 };
-        service.Submit(new GameEvent(GameEventKind.MapStart, source, RecordClock.Now)); await Task.Delay(180);
+        service.Submit(new GameEvent(GameEventKind.MapStart, source, RecordClock.Now)); await Task.Delay(80);
+        service.Submit(new GameEvent(GameEventKind.ManualCheckpoint, source, RecordClock.Now)); await Task.Delay(100);
         var suspended = NoticeTask(service, "debug_suspended");
         service.Submit(new GameEvent(GameEventKind.DebugSuspend, source, RecordClock.Now));
         service.SetLocation(CaptureLocation.OutsideMap);

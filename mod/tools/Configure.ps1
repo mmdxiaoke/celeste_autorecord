@@ -11,7 +11,7 @@ $settings = [ordered]@{
     OutputDirectory = (Join-Path $videos 'CelesteAutoRecord')
     FfmpegPath = (Join-Path $MediaDirectory 'ffmpeg.exe'); FfprobePath = (Join-Path $MediaDirectory 'ffprobe.exe')
     CaptureOffsetMs = 0; SyncObsClock = $true; RespawnDelayMs = 120; DeathGuardMs = 50; PostRollSeconds = 1; CompletionBufferMs = 5000
-    Crf = 18; CleanRawAfterExport = $true; RemoveBlackFrames = $true
+    Crf = 18; CleanRawAfterExport = $true; RemoveBlackFrames = $true; SuspendAsDeath = $true
     BlackDetectionProfileVersion = 2; BlackPixelThreshold = 0.05; BlackPictureThreshold = 0.975
     TelescopeCameraTolerancePixels = 2; RemoveTelescopeSegments = $true
 }
@@ -107,10 +107,14 @@ $clock.Location=New-Object Drawing.Point(15,495); $clock.Size=New-Object Drawing
 $telescope = New-Object Windows.Forms.CheckBox
 $telescope.Text='自动剪掉望远镜观看和镜头返回画面'; $telescope.Checked=[bool]$settings.RemoveTelescopeSegments
 $telescope.Location=New-Object Drawing.Point(15,535); $telescope.Size=New-Object Drawing.Size(650,30); $advanced.Controls.Add($telescope)
+$suspend = New-Object Windows.Forms.CheckBox
+$suspend.Text='F6 与保存退出视为死亡（关闭则保留退出前的存活尾段）'; $suspend.Checked=[bool]$settings.SuspendAsDeath
+$suspend.Location=New-Object Drawing.Point(15,575); $suspend.Size=New-Object Drawing.Size(650,30); $advanced.Controls.Add($suspend)
 $tip=New-Object Windows.Forms.Label
 $tip.Text='延迟补偿：正数向后移动剪辑时间，须按本机录像校准；时钟校对不会自动测出采集延迟。' + [Environment]::NewLine + '亮度越大、画面比例越小，黑屏判定越宽松；过宽会误删正常暗景。模式A忽略固定延长秒数。' + [Environment]::NewLine + '望远镜须等镜头接近正常跟随位置，连续两帧才结束剪除；容差为游戏坐标像素（0–32，默认 2）。'
 $tip.Text += [Environment]::NewLine + '关卡结束缓冲默认 5000 毫秒，范围 0–5000；有结算图时从图片完整显示后开始计时。'
-$tip.Location=New-Object Drawing.Point(15,575); $tip.Size=New-Object Drawing.Size(650,155); $advanced.Controls.Add($tip)
+$tip.Text += [Environment]::NewLine + 'F6 / 保存退出默认按死亡规则截断；续录时按当前复活点确定接点，未确认成功的尝试不保留。'
+$tip.Location=New-Object Drawing.Point(15,615); $tip.Size=New-Object Drawing.Size(650,180); $advanced.Controls.Add($tip)
 $save=New-Object Windows.Forms.Button
 $save.Text='保存设置'; $save.Location=New-Object Drawing.Point(545,485); $save.Size=New-Object Drawing.Size(170,40)
 function Save-AutoRecordSettings {
@@ -129,6 +133,7 @@ function Save-AutoRecordSettings {
         $settings.RemoveBlackFrames=$black.Checked
         $settings.SyncObsClock=$clock.Checked
         $settings.RemoveTelescopeSegments=$telescope.Checked
+        $settings.SuspendAsDeath=$suspend.Checked
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ConfigPath))) | Out-Null
         [IO.File]::WriteAllText(($ConfigPath+'.tmp'),($settings | ConvertTo-Json),(New-Object Text.UTF8Encoding($false)))
         Move-Item -LiteralPath ($ConfigPath+'.tmp') -Destination $ConfigPath -Force
