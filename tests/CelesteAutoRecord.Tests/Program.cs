@@ -45,7 +45,8 @@ internal static partial class Program
             await Test("completion baseline persists before the ending tail; both modes export the later endpoint once", CompletionEnding);
             await Test("saved-state practice freezes judgments across deaths, resumes and skips its frames/audio in both modes", PracticeRecording);
             await Test("recording toggle cannot stop a live capture; cleanup refuses it and waiting capture can disarm", ProtectedToggle);
-            await Test("manual material cleanup verifies all jobs and outputs before deleting only managed sources/intermediates", ClearMaterials);
+            await Test("manual cleanup deletes verified materials among failed/unfinished jobs, persists continuation coverage and protects shared sources", ClearMaterials);
+            await Test("failed export then successful retry cleans historical-error sources; another retry reuses the verified final without originals", RetryCleanup);
             await Test("service save/quit persists raw references and resumes across files", ServiceContinuation);
             await Test("F6 repeated/cancelled/dead resumes preserve ordered frames and audio; unrelated sources rejected", DebugContinuations);
             await Test("F6 suspends before scope exit, skips debug-map projects and resumes the same route", DebugServiceFlow);

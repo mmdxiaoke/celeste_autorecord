@@ -54,6 +54,7 @@ internal static partial class Program
         l1.Apply(new GameEvent(GameEventKind.MapStart, map1, 0.5), 0.5);
         l1.Apply(new GameEvent(GameEventKind.Collectible, map1, 1.5, "strawberry:A"), 1.5);
         l1.Apply(new GameEvent(GameEventKind.Suspend, map1, 2), 2);
+        first.HadError = true; // A recovered earlier visit must not permanently block source cleanup.
         Publish(first, l1.Current!);
         var second = ContinuedRun(); var l2 = new SegmentLedger(second, 1, suspendAsDeath: false);
         var map2 = map1 with { Key = "visit2", Resuming = true, Partial = true };
@@ -83,6 +84,8 @@ internal static partial class Program
         l3.Current.FinalPath = output; Publish(third, l3.Current);
         IntervalSources.CleanupVerified(third, l3.Current, true);
         Check(new[] { first, second, third }.All(r => IntervalSources.RawPaths(r).All(p => !File.Exists(p))), "Verified continuation did not clean all owned sources.");
+        Check(new[] { first, second, third }.All(r => JsonFiles.ReadManifest(Path.Combine(r.Directory, "session.json")).Maps.Single().ExportedTo?.RunId == third.Id),
+            "Continuation completion was not propagated to all earlier visits.");
     }
     private static async Task<byte[]> Pixels(string output, string name)
     {
@@ -180,7 +183,9 @@ internal static partial class Program
         var source=ContinuedRun(); var ledger=new SegmentLedger(source, suspendAsDeath: false);
         Apply(ledger,GameEventKind.MapStart,0); Apply(ledger,GameEventKind.Suspend,1);
         var other=new MapRecording { Key="unrelated", Sid="unrelated", Attempts=[new Attempt { Clip=new SavedClip { Start=2, RequestedEnd=3, SourceRunId=source.Id } }] }; source.Maps.Add(other); Publish(source,ledger.Current!);
-        var final=ContinuedRun(); var map=new MapRecording { Completed=true, PrefixClips=ledger.Current!.SuccessfulClips.ToList(), Sid=ledger.Current.Sid, FinalPath=fixture }; final.Maps.Add(map);
+        var final=ContinuedRun(); Directory.CreateDirectory(Path.Combine(final.OutputDirectory,"Completed"));
+        var safeFinal=Path.Combine(final.OutputDirectory,"Completed",final.Id+".mkv"); File.Copy(fixture,safeFinal);
+        var map=new MapRecording { Completed=true, PrefixClips=ledger.Current!.SuccessfulClips.ToList(), Sid=ledger.Current.Sid, FinalPath=safeFinal }; final.Maps.Add(map);
         IntervalSources.CleanupVerified(final,map,true);
         Check(File.Exists(IntervalSources.RawPaths(source)[0]),"Cleanup deleted a raw file used by an unrelated map.");
         var bad=ContinuedRun(); var badLedger=new SegmentLedger(bad); Apply(badLedger,GameEventKind.MapStart,0); Apply(badLedger,GameEventKind.Complete,20);

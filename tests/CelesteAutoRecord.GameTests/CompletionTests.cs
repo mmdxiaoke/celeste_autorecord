@@ -52,7 +52,7 @@ internal static partial class Program
         Check(CompletionPictureObserver.HasPicture(xmlSession), "XML completion artwork was not detected.");
         area.CompleteScreenName = "";
         Check(!CompletionPictureObserver.HasPicture(xmlSession), "A map without artwork was classified as having a card.");
-        var toolsModule = new AutoRecordModule { Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 2), PathArchive = package } };
+        var toolsModule = new AutoRecordModule { Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 4), PathArchive = package } };
         var tools = toolsModule.PrepareToolsAt(Path.Combine(evidence, "ending tools"));
         foreach (var scenario in new[] { "picture-A", "picture-B", "no-picture", "skip-picture", "leave" }) {
             var hasPicture = scenario != "no-picture";

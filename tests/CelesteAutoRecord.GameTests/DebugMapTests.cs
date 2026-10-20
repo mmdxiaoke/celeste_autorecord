@@ -56,7 +56,7 @@ internal static partial class Program
         }
         var module = new AutoRecordModule {
             _Settings = new AutoRecordSettings(), _Session = new AutoRecordSession(),
-            Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 3), PathArchive = package }
+            Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 4), PathArchive = package }
         };
         var tools = module.PrepareToolsAt(Path.Combine(evidence, "f6 settings"));
         var config = new RecorderConfig { OutputDirectory = Path.Combine(evidence, "f6 output"),

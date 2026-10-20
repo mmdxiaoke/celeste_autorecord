@@ -180,8 +180,22 @@ public static class BackgroundProcessing
                 job.Media.Validate();
                 run = IntervalSources.LoadRun(job.OutputDirectory, job.RunId);
                 var map = run.Maps.Single(m => m.Id == job.MapId);
-                if (!run.RecordingStopped || !map.Completed) throw new InvalidDataException("Recording is not closed and completed.");
                 var media = new MediaExporter(job.Media);
+                if (!run.RecordingStopped) throw new InvalidDataException("Recording is not closed and completed.");
+                if (ExportCoverage.Resolve(run, map) is { } published) {
+                    // Retrying an exported continuation must not re-open raw
+                    // sources that were already safely deleted by its final job.
+                    status.MapName = map.Name; status.Partial = map.Partial; status.UserFinished = map.UserFinished;
+                    status.FinalPath = published.FinalPath; status.FinalFile = published.File;
+                    status.FinalSeconds = (await media.ProbeAsync(published.FinalPath, default)).VideoDuration;
+                    status.RemovedBlackSeconds = previous?.RemovedBlackSeconds ?? 0;
+                    var owner = published.RunId == run.Id ? run : IntervalSources.LoadRun(job.OutputDirectory, published.RunId);
+                    var final = owner.Maps.Single(m => m.Id == published.MapId);
+                    try { IntervalSources.CleanupVerified(owner, final, job.Media.CleanRawAfterExport, published.File); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { status.CleanupWarning = ex.Message; }
+                    status.Fraction = 1; SaveStatus("completed"); return 0;
+                }
+                if (!map.Completed) throw new InvalidDataException("Recording is not closed and completed.");
                 var destination = MediaExporter.CompletedPath(run, map);
                 lock (gate) {
                     activeStarted = RecordClock.Now; estimate = new ProgressEstimator(activeStarted);
@@ -197,6 +211,8 @@ public static class BackgroundProcessing
                     status.FinalPath = destination; status.FinalSeconds = previous.FinalSeconds;
                     status.RemovedBlackSeconds = previous.RemovedBlackSeconds;
                     status.FinalFile = MediaFileStamp.Read(destination);
+                    try { IntervalSources.CleanupVerified(run, map, job.Media.CleanRawAfterExport, status.FinalFile); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { status.CleanupWarning = ex.Message; }
                     status.Fraction = 1; SaveStatus("completed"); return 0;
                 }
                 var scratch = Path.GetDirectoryName(jobPath)!;
@@ -226,7 +242,7 @@ public static class BackgroundProcessing
                 status.FinalPath = destination;
                 status.FinalFile = MediaFileStamp.Read(destination);
                 progress.Update(0.99, "cleanup"); SaveStatus("cleanup");
-                try { IntervalSources.CleanupVerified(run, map, job.Media.CleanRawAfterExport); }
+                try { IntervalSources.CleanupVerified(run, map, job.Media.CleanRawAfterExport, status.FinalFile); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { status.CleanupWarning = ex.Message; }
                 try { ExportCheckpoints.CleanMedia(Path.Combine(run.Directory, "merge", map.Id)); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { status.CleanupWarning += " " + ex.Message; }

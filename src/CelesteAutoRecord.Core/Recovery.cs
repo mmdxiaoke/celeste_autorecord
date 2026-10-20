@@ -11,6 +11,11 @@ public static class Recovery
         if (run.Schema == 2 && parent?.Name == ".autorecord") run.OutputDirectory = parent.Parent!.FullName;
         using var recoveryLock = new FileStream(Path.Combine(run.Directory, "recovery.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         if (!run.RecordingStopped && !confirmStopped) throw new InvalidOperationException("Stop OBS first, then use --recording-stopped. A live recording cannot be recovered safely.");
+        if (run.Schema == 2 && run.Maps.Count > 0 && run.Maps.All(m => ExportCoverage.Resolve(run, m) != null)) {
+            foreach (var map in run.Maps) report("Verified completed video: " + map.ExportedTo!.FinalPath);
+            report("Recovery finished. Existing verified videos were reused.");
+            return;
+        }
         var rawDirectory = Path.Combine(run.Directory, "raw");
         run.RawFiles = IntervalSources.FindRawFiles(run);
         run.RecordingStopped = true;

@@ -4,9 +4,9 @@ internal static partial class Program
 {
     private static async Task ClearMaterials()
     {
-        (RecorderConfig Config, RunManifest Run, MapRecording Map, string Job, string Raw, string Final) Fixture(string state = "completed")
+        (RecorderConfig Config, RunManifest Run, MapRecording Map, string Job, string Raw, string Final) Fixture(string state = "completed", RecorderConfig? shared = null)
         {
-            var options = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "cleanup-" + Guid.NewGuid().ToString("N")),
+            var options = shared ?? new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "cleanup-" + Guid.NewGuid().ToString("N")),
                 FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath };
             var run = new RunManifest { OutputDirectory = options.OutputDirectory, RecordingStopped = true, RawFiles = ["0.mkv"] };
             run.Directory = IntervalSources.RunDirectory(run.OutputDirectory, run.Id);
@@ -19,6 +19,11 @@ internal static partial class Program
             JsonFiles.Save(BackgroundProcessing.StatusPath(job), new ProcessingStatus { State = state, FinalPath = final, FinalFile = MediaFileStamp.Read(final) });
             return (options, run, map, job, raw, final);
         }
+        async Task Retained(RecorderConfig options, string raw)
+        {
+            var result = await MaterialCleanup.ClearAsync(options);
+            Check(result.Files == 0 && result.RetainedRuns == 1 && File.Exists(raw), "Unverified material was deleted instead of retained.");
+        }
         async Task Blocked(RecorderConfig options, string raw, string reason)
         {
             var blocked = false;
@@ -28,7 +33,7 @@ internal static partial class Program
             Check(blocked && File.Exists(raw), "Material cleanup did not reject " + reason + " before deleting sources.");
         }
         foreach (var state in new[] { "failed", "pending", "cutting" }) {
-            var f = Fixture(state); await Blocked(f.Config, f.Raw, state == "failed" ? "failed" : "unfinished");
+            var f = Fixture(state); await Retained(f.Config, f.Raw);
         }
         var locked = Fixture();
         using (var held = new FileStream(Path.Combine(locked.Run.OutputDirectory, ".autorecord", "processing.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
@@ -38,13 +43,40 @@ internal static partial class Program
         var unfinished = Fixture();
         unfinished.Run.Maps.Add(new MapRecording { Key = "unfinished", Sid = "other" });
         JsonFiles.Save(Path.Combine(unfinished.Run.Directory, "session.json"), unfinished.Run);
-        await Blocked(unfinished.Config, unfinished.Raw, "unfinished");
+        await Retained(unfinished.Config, unfinished.Raw);
         var invalid = Fixture(); invalid.Run.RawFiles = ["../../outside.mkv"];
         JsonFiles.Save(Path.Combine(invalid.Run.Directory, "session.json"), invalid.Run);
         await Blocked(invalid.Config, invalid.Raw, "unsafe");
         var changed = Fixture(); File.AppendAllText(changed.Final, "modified");
-        await Blocked(changed.Config, changed.Raw, "unsafe");
-        var missing = Fixture(); File.Delete(missing.Final); await Blocked(missing.Config, missing.Raw, "unfinished");
+        await Retained(changed.Config, changed.Raw);
+        var missing = Fixture(); File.Delete(missing.Final); await Retained(missing.Config, missing.Raw);
+        var mixed = Fixture();
+        var mixedFailed = Fixture("failed", mixed.Config);
+        var mixedPending = Fixture("pending", mixed.Config);
+        var mixedMissing = Fixture("completed", mixed.Config); File.Delete(mixedMissing.Final);
+        var partial = await MaterialCleanup.ClearAsync(mixed.Config);
+        Check(partial.Files == 1 && partial.RetainedRuns == 3 && !File.Exists(mixed.Raw) &&
+            File.Exists(mixedFailed.Raw) && File.Exists(mixedPending.Raw) && File.Exists(mixedMissing.Raw),
+            "An unrelated failed/pending/missing-output job blocked verified source cleanup or lost protected materials.");
+        var published = Fixture("failed"); published.Run.HadError = true;
+        IntervalSources.CleanupVerified(published.Run, published.Map, false);
+        Check(File.Exists(published.Raw) && (await MaterialCleanup.ClearAsync(published.Config)).Files == 1 && !File.Exists(published.Raw) &&
+            BackgroundProcessing.ReadStatus(published.Job)?.State == "completed",
+            "A verified publication with a stale failed status could not be cleaned/reconciled.");
+        var shared = Fixture(); var borrower = Fixture("pending", shared.Config);
+        borrower.Map.Completed = false; borrower.Map.FinalPath = null; borrower.Map.RouteId = Guid.NewGuid().ToString("N");
+        borrower.Map.PrefixClips = shared.Map.SuccessfulClips.ToList(); borrower.Map.Attempts.Clear();
+        JsonFiles.Save(Path.Combine(borrower.Run.Directory, "session.json"), borrower.Run);
+        IntervalSources.CleanupVerified(shared.Run, shared.Map, true);
+        Check(File.Exists(shared.Raw), "Automatic cleanup deleted originals referenced by another unfinished route.");
+        var protectedResult = await MaterialCleanup.ClearAsync(shared.Config);
+        Check(protectedResult.Files == 0 && protectedResult.RetainedRuns == 2 && File.Exists(shared.Raw) && File.Exists(borrower.Raw),
+            "Manual cleanup deleted shared sources still needed by an unfinished route.");
+        borrower.Map.Completed = true; borrower.Map.FinalPath = borrower.Final;
+        JsonFiles.Save(Path.Combine(borrower.Run.Directory, "session.json"), borrower.Run);
+        JsonFiles.Save(BackgroundProcessing.StatusPath(borrower.Job), new ProcessingStatus { State = "completed", FinalPath = borrower.Final, FinalFile = MediaFileStamp.Read(borrower.Final) });
+        Check((await MaterialCleanup.ClearAsync(shared.Config)).Files == 2 && !File.Exists(shared.Raw) && !File.Exists(borrower.Raw),
+            "Verified completion of the borrowing route did not release shared originals.");
         var success = Fixture();
         var clips = Path.Combine(success.Run.Directory, "clips"); Directory.CreateDirectory(clips); File.WriteAllText(Path.Combine(clips, "old.mkv"), "snapshot");
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(success.Job)!, "verified.mkv"), "intermediate");
@@ -73,5 +105,34 @@ internal static partial class Program
         JsonFiles.Save(BackgroundProcessing.StatusPath(finalJob), new ProcessingStatus { State = "completed", FinalPath = finalMap.FinalPath, FinalFile = MediaFileStamp.Read(finalMap.FinalPath) });
         Check((await MaterialCleanup.ClearAsync(resumed.Config)).Files == 1 && !File.Exists(resumed.Raw) && File.Exists(finalMap.FinalPath),
             "Verified continuation coverage did not release its earlier source materials.");
+        Check(JsonFiles.ReadManifest(Path.Combine(resumed.Run.Directory, "session.json")).Maps.Single().ExportedTo?.RunId == finalRun.Id,
+            "Cleaning an old continuation failed to persist its final video reference.");
+    }
+
+    private static async Task RetryCleanup()
+    {
+        var options = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "retry-cleanup"), FfmpegPath = config.FfmpegPath,
+            FfprobePath = config.FfprobePath, CleanRawAfterExport = true };
+        var run = new RunManifest { OutputDirectory = options.OutputDirectory, RecordingStopped = true, RawFiles = ["0.mkv"] };
+        run.Directory = IntervalSources.RunDirectory(run.OutputDirectory, run.Id);
+        Directory.CreateDirectory(Path.Combine(run.Directory, "raw"));
+        var raw = Path.Combine(run.Directory, "raw", "0.mkv"); File.Copy(fixture, raw);
+        var ledger = new SegmentLedger(run); Apply(ledger, GameEventKind.MapStart, 0.5); Apply(ledger, GameEventKind.Complete, 2);
+        JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
+        var jobPath = BackgroundProcessing.Prepare(run, ledger.Current!, options);
+        var job = System.Text.Json.JsonSerializer.Deserialize<ProcessingJob>(File.ReadAllText(jobPath), JsonFiles.Options)!;
+        job.Media.FfmpegPath = Path.Combine(testRoot, "missing-for-first-attempt.exe"); JsonFiles.Save(jobPath, job);
+        Check(await BackgroundProcessing.RunAsync(jobPath) == 1 && File.Exists(raw) && JsonFiles.ReadManifest(Path.Combine(run.Directory, "session.json")).HadError,
+            "Failure did not preserve its originals and historical error marker.");
+        job.Media.FfmpegPath = config.FfmpegPath; JsonFiles.Save(jobPath, job);
+        Check(await BackgroundProcessing.RunAsync(jobPath) == 0 && !File.Exists(raw), "A historical error still blocked cleanup after a successful retry.");
+        var result = JsonFiles.ReadManifest(Path.Combine(run.Directory, "session.json"));
+        var completed = result.Maps.Single(); var stamp = MediaFileStamp.Read(completed.FinalPath!);
+        Check(result.HadError && completed.ExportedTo is { } proof && proof.File == stamp && BackgroundProcessing.ReadStatus(jobPath)?.State == "completed",
+            "Successful retry lost error history or did not record verified completion.");
+        Check(await BackgroundProcessing.RunAsync(jobPath) == 0 && stamp.Matches(completed.FinalPath!),
+            "Repeated processing tried to regenerate a verified video after deleting its originals.");
+        await Recovery.RecoverAsync(Path.Combine(run.Directory, "session.json"), options, false, _ => { });
+        Check(stamp.Matches(completed.FinalPath!), "Recovery tried to rebuild an already verified final from deleted sources.");
     }
 }

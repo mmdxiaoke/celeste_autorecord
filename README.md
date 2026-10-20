@@ -1,4 +1,4 @@
-# 蔚蓝自动通关录像 · CelesteAutoRecord 1.1.3
+# 蔚蓝自动通关录像 · CelesteAutoRecord 1.1.4
 
 连接 Everest 与本机 OBS，游玩时记录成功区间，通关后由独立后台程序剪辑成片并清理全屏黑帧。默认 **Ctrl+O：开启 / 关闭待录制**，**Ctrl+P：手动保存判定点**，**Ctrl+F：二次确认后结束本地图录像并剪辑**。正在录制时，Ctrl+O 只提示使用 Ctrl+F，不会停止、丢弃录像或跳过结束缓冲。
 
@@ -7,7 +7,7 @@
 ## 给玩家的安装步骤
 
 1. 安装支持 .NET 8 的 Everest（1.5901.0 或更新），准备 OBS Studio 及游戏画面、声音，确认 OBS 预览正常。
-2. 将 **CelesteAutoRecord-1.1.3.zip 整包**放进游戏的 `Mods` 文件夹，同时移走旧版 AutoRecord 安装包，避免加载两份。无需解压、编译或安装 Python / .NET。完整包自带 Windows x64 视频工具及独立运行环境。
+2. 将 **CelesteAutoRecord-1.1.4.zip 整包**放进游戏的 `Mods` 文件夹，同时移走旧版 AutoRecord 安装包，避免加载两份。无需解压、编译或安装 Python / .NET。完整包自带 Windows x64 视频工具及独立运行环境。
 3. 在菜单或协作大厅按 **Ctrl+O** 开启待录制。模组自动读取本机 OBS 端口和密码，默认保存到当前用户的“视频/CelesteAutoRecord”；此时不启动 OBS 录制，也不创建录像项目。
 4. 若需要首次设置，会弹出设置窗口：选择输出文件夹；完全退出 OBS 后点击“启用 OBS 连接并自动填入”，保存，再打开 OBS、回游戏按 Ctrl+O。也可从“模组设置 → 自动通关录像 → 配置 OBS 与输出文件夹”打开。
 5. 提示“已开启待录制”后进入普通地图，实际开始时提示“已开始录制”。通关视频生成后，游戏提示成功及总时长。
@@ -23,7 +23,7 @@
 
 “录制时隐藏全部信息”默认关闭。开启后，只要 OBS 正在由模组录制，就隐藏本模组的全部状态、通知、后台剪辑进度、警告以及 Ctrl+F 二次确认提示；Ctrl+F 仍需连续两次按下。隐藏期间的提示不会在结束后集中弹出。停止录制后恢复正常显示，后台日志继续保留以便排查问题。此选项只控制 AutoRecord 的界面，不会隐藏其他模组的聊天或游戏本身的界面。
 
-1.1.3 options (English): **Keep original recordings** defaults off and shares the existing verified-cleanup preference; changes apply to the next capture. **F6 / Save and Quit count as death** defaults on in the advanced configuration: only confirmed success survives, Mode A resolves the endpoint against the resumed saved respawn point, and Mode B uses its death-bounded post-roll. Disable it to restore live-tail continuation. **Hide all AutoRecord information while recording** defaults off; enabling it also hides warnings, export progress and finish confirmations during capture. Ctrl+F still requires two presses. Display resumes when capture stops, without replaying hidden notices.
+1.1.4 options (English): **Keep original recordings** defaults off and shares the existing verified-cleanup preference; changes apply to the next capture. **F6 / Save and Quit count as death** defaults on in the advanced configuration: only confirmed success survives, Mode A resolves the endpoint against the resumed saved respawn point, and Mode B uses its death-bounded post-roll. Disable it to restore live-tail continuation. **Hide all AutoRecord information while recording** defaults off; enabling it also hides warnings, export progress and finish confirmations during capture. Ctrl+F still requires two presses. Display resumes when capture stops, without replaying hidden notices.
 
 关卡自然通关后，默认另有 **5 秒结束缓冲**，两种模式共用。有原版或 Everest 标准结算图时，先等待结算图完整显示，再保留至少 5 秒画面后停止录制；没有结算图时，从通关判定开始计时。可在配置窗口“高级设置 → 关卡结束缓冲（毫秒）”修改，默认 5000，范围 0–5000。等待期间显示“关卡已完成，正在录制结束画面”，极简模式也可见。提前离开结算页、手动停止或正常退出游戏时，会用已有画面完成录像，避免把后续菜单拼入；等待标准结算图超过两分钟则提示并使用已有内容。
 
@@ -33,7 +33,7 @@
 
 时间同步默认启用多次 OBS 时钟取样，并在录制期间缓慢校对漂移，避免单次通信延迟影响时间基准。**OBS 时钟与实际游戏画面采集延迟是两个问题**：在“配置 OBS 与输出文件夹 → 高级设置 → 采集延迟补偿”中按本机原片调整，正数将剪辑时间向后移动，默认 0 毫秒，不向其他机器套用固定补偿。正补偿会在停止 OBS 前等待相应帧抵达。时间取样与本次补偿保存在清单中；目前仍需实际录像检查接点，未实现自动识别画面并测出延迟。
 
-**模式A、模式B均默认在成片验证成功后清理原片。** 在游戏内“模组设置 → 自动通关录像”开启“保留原始录像”后，不再自动删除原片；默认关闭，下次录制生效。它与配置窗口中的“成片验证成功后清理可安全删除的原始录像”共用同一设置，旧的保留选择也会显示在菜单中。手动“清理所有素材”仍按原有检查规则执行。未通关、处理中、导出失败或仍被未完成路线引用的原片会保留。模式A的已确认区间、搜索范围、选中时间及匹配距离保存在 `session.json` 的 `PositionJoin` 中。
+**模式A、模式B均默认在成片验证成功后清理原片。** 在游戏内“模组设置 → 自动通关录像”开启“保留原始录像”后，不再自动删除原片；默认关闭，下次录制生效。它与配置窗口中的“成片验证成功后清理可安全删除的原始录像”共用同一设置，旧的保留选择也会显示在菜单中。手动“清理已有成片的素材”会按验证结果逐项清理，未完成或不可靠的项目保留。未通关、处理中、导出失败或仍被未完成路线引用的原片会保留。模式A的已确认区间、搜索范围、选中时间及匹配距离保存在 `session.json` 的 `PositionJoin` 中。
 
 **对于特殊的房间，如果通过后没有重生点变化也没有实质的收集品（如：彩蛋面），请按 Ctrl+P 手动保存这段录像。** 游戏每次实际开始录制时也会提示；若修改快捷键，提示会显示当前绑定。可在“手动保存判定点组合键”中修改。
 
@@ -106,13 +106,13 @@ F6 续接只放宽这一次传送的重生位置检查，仍核对原路线、�
 
 有损编码前的检测为近黑转场预留约一个亮度等级和 0.1% 画面比例的轻微容差，防止压缩后少量暗部像素变黑而残留边界黑帧；最终仍按高级设置中的阈值检查。不同游玩记录的 30/60 帧素材可续接，保留原有画面帧及音轨。
 
-“模组设置 → 清理所有素材（保留成片）”可手动清理当前输出文件夹中的原片、旧片段缓存和剪辑中间文件；也可为“清理素材组合键”设置快捷键，默认不绑定。清理前会检查所有任务与成片：正在录制/处理、有失败或未完成任务、成片缺失/变动、仍需续录的素材或异常路径，都会阻止清理。只有已验证成片覆盖的素材才会删除，跨次续录也会核对覆盖关系。成片、录像清单、任务状态、日志和配置保留。
+“模组设置 → 清理已有成片的素材（保留未完成录像）”可手动清理当前输出文件夹中已有可靠成片的原片、旧片段缓存和剪辑中间文件；也可为“清理素材组合键”设置快捷键，默认不绑定。1.1.4 起按项目分别判断：某个项目失败、未完成、成片缺失或被修改时，仅保留该项目及仍被它引用的共享原片，不再阻止其他已验证素材的清理。正在录制或后台实际处理时仍暂停清理，避免读写竞争；异常路径也会拒绝操作。界面会报告已清理文件数、大小，以及保留项目数。成片、录像清单、任务状态、日志和配置保留。
 
 默认逐帧清理近黑转场，没有最短黑屏时长限制，单帧和片头片尾黑屏也会删除。声音按相同区间裁剪，保留全部音轨。默认近黑亮度阈值 **0.05**、近黑画面比例 **0.975（97.5%）**，容忍约 2.5% 的聊天、复活提示或剩余转场图案；旧版未自定义的 0.02 / 0.995 默认值会升级，自定义参数会保留。可在配置窗口的“高级设置”直接修改两项：亮度越大、比例越小，判定越宽松，过宽可能删除正常暗景。正常剧情的近黑转场也会被删除，可关闭自动黑屏清理。JSON 参数仍为 `BlackPixelThreshold`、`BlackPictureThreshold`，另有 `BlackDetectionProfileVersion` 区分新版明确设置；全片被判为黑屏时报告失败并保留素材。
 
 游玩过程中不在判定点分割录像，也不导出快照。只有地图通关、退出（包括打开 F6）或用户停止录制时封闭原始文件；OBS 自己按大小/时长分文件时也可跨文件裁剪。临时磁盘占用会随整段游玩时长增长。
 
-成片先写临时文件，检查时长并完整解码验证，才保存最终文件。原始录像仅在正常封闭、没有错误、所引用区间均已有成功成片时清理；跨次续接的原始录像也会核对覆盖关系。未通关、断连、源文件缺失或导出失败时保留素材。不会删除 OBS 原来的录像、旧版手动备份或输出目录之外的文件。
+成片先写临时文件，检查时长并完整解码验证，才保存最终文件。原始录像仅在正常封闭、成功区间已由验证通过的成片完整覆盖、且没有其他未完成路线依赖时清理。曾经失败的任务重试成功后，可以正常清理；历史错误日志仍保留。续录成片会为参与的早期片段写入同一成片的完成关联，不必把早期“保存退出”误当作真正通关；旧项目在手动清理或成功重试时也会补齐关联。未通关、断连、源文件缺失或导出失败时保留素材。不会删除 OBS 原来的录像、旧版手动备份或输出目录之外的文件。
 
 配置位于 Everest 设置目录的 `AutoRecord/config.json`，通常为游戏 `Saves/AutoRecord/config.json`。密码保存在本地配置中，不进入录像清单。正常停止会恢复 OBS 原来的录制目录。OBS 断连时可能仍在录制，恢复前先在 OBS 中停止。
 
@@ -134,11 +134,11 @@ F6 续接只放宽这一次传送的重生位置检查，仍核对原路线、�
 
 ## 分享与其他机器
 
-发给其他 Windows x64 玩家 **dist/CelesteAutoRecord-1.1.3.zip** 即可，安装说明已包含在包内。不要附上自己的 `Saves`、配置或录像目录。包内不包含游戏 DLL、个人密码、开发机器的输出路径或游戏存档。
+发给其他 Windows x64 玩家 **dist/CelesteAutoRecord-1.1.4.zip** 即可，安装说明已包含在包内。不要附上自己的 `Saves`、配置或录像目录。包内不包含游戏 DLL、个人密码、开发机器的输出路径或游戏存档。
 
 输出目录依据当前用户生成，工具解压到 Everest 设置目录的版本缓存；换机器后失效的工具绝对路径会优先修复为随包工具。常规安装的 OBS 连接可自动读取；运行中的便携 OBS 也会尝试识别，特殊位置可手填端口和密码。首次配置按钮只在 OBS 完全退出时修改其连接设置，保留原有字段和备份，使用密码认证。
 
-1.1.3 的自动后台处理和配置窗口针对 **Windows x64**。其他系统当前不支持自动启动后台任务；`-no-media.zip` 仅用于自行提供 FFmpeg 的 Windows 用户，不是跨平台包。
+1.1.4 的自动后台处理和配置窗口针对 **Windows x64**。其他系统当前不支持自动启动后台任务；`-no-media.zip` 仅用于自行提供 FFmpeg 的 Windows 用户，不是跨平台包。
 
 ## 开发
 
@@ -150,3 +150,5 @@ F6 续接只放宽这一次传送的重生位置检查，仍核对原路线、�
 ```
 
 导出使用 H.264/AAC、CRF 18，保留全部原始音轨。先确定成功区间，只检测这些区间中的黑帧，扣除后直接生成成片。每个保留画面只编码一次；超过 32 个裁剪输入时分批编码，随后无损拼接画面，声音同步裁剪。已关闭原片的时长、首帧时间与帧间隔写入清单，文件大小或修改时间变化时重新检查。最终成片仍会完整解码校验，并在同一遍检查中确认没有残留黑帧；通过后才发布成片和清理允许删除的原始素材。后台处理仍会消耗 CPU 和磁盘，实际速度取决于素材与机器。测试范围见 `TESTING.md` / `docs/TESTING.md`，设计见 `docs/DESIGN.md`，视频工具许可见 `THIRD_PARTY.md`。
+
+1.1.4 cleanup (English): Verified projects can be cleared even when unrelated failed or unfinished projects remain. Missing/changed final videos and originals shared with unfinished routes stay protected. A historical error does not prevent cleanup after a verified successful retry. Continuation visits receive durable ExportedTo links to the validated final video while preserving their original gameplay completion state. Existing completed projects gain these links when safely retried or manually cleaned; no re-encoding is required. Active recording/processing still blocks manual cleanup to avoid competing access.

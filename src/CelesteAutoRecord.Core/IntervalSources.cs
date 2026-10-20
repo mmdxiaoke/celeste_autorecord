@@ -59,18 +59,27 @@ public static class IntervalSources
         }
     }
 
-    public static void CleanupVerified(RunManifest finalRun, MapRecording finalMap, bool enabled)
+    public static void CleanupVerified(RunManifest finalRun, MapRecording finalMap, bool enabled, MediaFileStamp? finalFile = null)
     {
-        if (!enabled || finalRun.HadError || finalMap.FinalPath == null || !File.Exists(finalMap.FinalPath)) return;
-        var finalIntervals = finalMap.SuccessfulClips.ToArray();
-        foreach (var id in finalIntervals.Select(c => c.SourceRunId).Where(id => id != null).Cast<string>().Distinct()) {
-            var source = id == finalRun.Id ? finalRun : LoadRun(finalRun.OutputDirectory, id);
-            if (!source.RecordingStopped || source.HadError || source.Schema != 2) continue;
-            bool covered = source.Maps.All(map => map.ManualClips.Count == 0 &&
-                (map.FinalPath != null && File.Exists(map.FinalPath) ||
-                 map.Sid == finalMap.Sid && map.RouteId == finalMap.RouteId && map.SaveSlot == finalMap.SaveSlot &&
-                 map.SuccessfulClips.All(c => finalIntervals.Any(f => f.Id == c.Id && f.Start <= c.Start && f.RequestedEnd >= c.RequestedEnd))));
-            if (!covered) continue;
+        if (finalMap.FinalPath == null || !File.Exists(finalMap.FinalPath)) return;
+        var coverage = ExportCoverage.Load(finalRun.OutputDirectory, finalRun, strict: false);
+        coverage.Trust(finalRun, finalMap, finalFile);
+        foreach (var run in coverage.Runs.Where(r => r.RecordingStopped)) foreach (var map in run.Maps) {
+            if (run.Id == finalRun.Id && map.Id == finalMap.Id || !map.Completed || map.FinalPath == null) continue;
+            if (ExportCoverage.PublishedProof(run, map)) coverage.Trust(run, map, map.ExportedTo!.File);
+            else {
+                var status = BackgroundProcessing.ReadStatus(Path.Combine(run.Directory, "jobs", map.Id, "job.json"));
+                if (status is { State: "completed", FinalPath: not null, FinalFile: not null } &&
+                    ExportCoverage.Same(status.FinalPath, map.FinalPath) && status.FinalFile.Matches(map.FinalPath)) coverage.Trust(run, map, status.FinalFile);
+            }
+        }
+        coverage.Register();
+        coverage.Save(); // Also record continuation completion when originals are retained.
+        if (!enabled) return;
+        foreach (var source in coverage.Runs.Where(r => r.Schema == 2 && r.Maps.Any(m =>
+            r.Id == finalRun.Id && m.Id == finalMap.Id || ExportCoverage.Covers(m, finalMap)))) {
+            if (!coverage.CanClean(source, manual: false) || !Directory.Exists(Path.Combine(source.Directory, "raw"))) continue;
+            if (!finalMap.ExportedTo!.File.Matches(finalMap.FinalPath)) throw new IOException("Published video changed before source deletion.");
             foreach (var path in AllRawPaths(source)) { MediaExporter.EnsureOwned(Path.Combine(source.Directory, "raw"), path); File.Delete(path); }
         }
     }

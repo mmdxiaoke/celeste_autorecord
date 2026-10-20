@@ -96,6 +96,7 @@ public sealed class RunManifest
     public string OutputDirectory { get; set; } = "";
     public DateTimeOffset Created { get; set; } = DateTimeOffset.Now;
     public bool RecordingStopped { get; set; }
+    // Historical diagnostics; verified export coverage determines cleanup safety.
     public bool HadError { get; set; }
     public string OriginalObsDirectory { get; set; } = "";
     public List<MapRecording> Maps { get; set; } = [];
@@ -125,6 +126,7 @@ public sealed class MapRecording
     public bool UserFinished { get; set; }
     public bool Exited { get; set; }
     public string? FinalPath { get; set; }
+    public VerifiedExport? ExportedTo { get; set; }
     public List<Attempt> Attempts { get; set; } = [];
     public List<SavedClip> PrefixClips { get; set; } = [];
     public List<SavedClip> ManualClips { get; set; } = [];
@@ -163,6 +165,7 @@ public sealed class SavedClip
     public PositionJoin? PositionJoin { get; set; }
 }
 public sealed record SourceRange(string RunId, string FileName, double Start, double End);
+public sealed record VerifiedExport(string RunId, string MapId, string FinalPath, MediaFileStamp File);
 public sealed record ClipRequest(MapRecording Map, SavedClip Clip, double Start, double End, int Revision);
 
 public static class JsonFiles

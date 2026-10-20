@@ -51,6 +51,8 @@ internal static partial class Program
         l3.Current.FinalPath = output; Publish(third, l3.Current);
         IntervalSources.CleanupVerified(third, l3.Current, true);
         Check(new[] { first, second, third }.All(r => IntervalSources.RawPaths(r).All(p => !File.Exists(p))), "F6 did not clean verified owned sources.");
+        Check(new[] { first, second, third }.All(r => JsonFiles.ReadManifest(Path.Combine(r.Directory, "session.json")).Maps.Single().ExportedTo?.RunId == third.Id),
+            "F6 source visits were left without their completed export association.");
 
         var normal = ContinuedRun(); var normalLedger = new SegmentLedger(normal);
         var normalMap = map1 with { Key = "normal-save", RouteId = Guid.NewGuid().ToString("N") };

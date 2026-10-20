@@ -29,6 +29,7 @@ internal static partial class Program
             var final = JsonFiles.ReadManifest(journal).Maps.Single();
             Check(File.Exists(final.FinalPath) && File.Exists(raw) == retain && final.UsesRespawnPositionJoin == modeA,
                 "Release mode ignored explicit retention or failed to clean verified raw footage.");
+            Check(final.ExportedTo?.File.Matches(final.FinalPath!) == true, "Explicit raw retention prevented completion metadata from being recorded.");
             var job = BackgroundProcessing.FindJobs(options.OutputDirectory).Single();
             var queued = System.Text.Json.JsonSerializer.Deserialize<ProcessingJob>(File.ReadAllText(job), JsonFiles.Options)!;
             Check(!queued.Media.RemoveTelescopeSegments && queued.Media.CleanRawAfterExport == !retain, "The detached job lost telescope/retention settings.");

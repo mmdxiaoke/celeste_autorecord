@@ -6,7 +6,7 @@ public sealed class CleanupBlockedException(string reason) : Exception(reason)
 {
     public string Reason { get; } = reason;
 }
-public sealed record CleanupResult(int Files, long Bytes);
+public sealed record CleanupResult(int Files, long Bytes, int RetainedRuns = 0);
 
 public static class MaterialCleanup
 {
@@ -15,99 +15,90 @@ public static class MaterialCleanup
         var root = Path.Combine(Path.GetFullPath(config.OutputDirectory), ".autorecord");
         if (!Directory.Exists(root)) return new(0, 0);
         var locks = new List<FileStream>();
-        FileStream Hold(string path)
+        void Hold(string path)
         {
             MediaExporter.EnsureOwned(root, path);
-            try {
-                var held = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                locks.Add(held); return held;
-            } catch (IOException) { throw new CleanupBlockedException("busy"); }
+            try { locks.Add(new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)); }
+            catch (IOException) { throw new CleanupBlockedException("busy"); }
         }
         try {
             Hold(Path.Combine(root, "processing.lock"));
-            var jobs = BackgroundProcessing.FindJobs(config.OutputDirectory).ToArray();
-            var receipts = new Dictionary<(string, string), ProcessingStatus>();
-            foreach (var path in jobs) {
+            var jobs = new Dictionary<(string Run, string Map), (string Path, ProcessingStatus? Status)>();
+            foreach (var path in BackgroundProcessing.FindJobs(config.OutputDirectory)) {
                 Hold(Path.Combine(Path.GetDirectoryName(path)!, "worker.lock"));
-                var job = JsonSerializer.Deserialize<ProcessingJob>(File.ReadAllText(path), JsonFiles.Options)!;
+                var job = JsonSerializer.Deserialize<ProcessingJob>(File.ReadAllText(path), JsonFiles.Options)
+                    ?? throw new CleanupBlockedException("unsafe");
                 var expected = Path.Combine(IntervalSources.RunDirectory(config.OutputDirectory, job.RunId), "jobs", job.MapId, "job.json");
-                if (job.Schema != 1 || !Guid.TryParseExact(job.MapId, "N", out _) || !Same(path, expected) || !Same(job.OutputDirectory, config.OutputDirectory))
+                if (job.Schema != 1 || !Guid.TryParseExact(job.MapId, "N", out _) || !ExportCoverage.Same(path, expected) || !ExportCoverage.Same(job.OutputDirectory, config.OutputDirectory))
                     throw new CleanupBlockedException("unsafe");
-                var status = BackgroundProcessing.ReadStatus(path);
-                if (status?.State == "failed") throw new CleanupBlockedException("failed");
-                if (status?.State != "completed") throw new CleanupBlockedException("unfinished");
-                receipts[(job.RunId, job.MapId)] = status;
+                jobs.Add((job.RunId, job.MapId), (path, BackgroundProcessing.ReadStatus(path)));
             }
-            var runs = new List<RunManifest>();
-            foreach (var directory in Directory.EnumerateDirectories(root)) {
-                var id = Path.GetFileName(directory);
-                if (!Guid.TryParseExact(id, "N", out _)) continue;
-                MediaExporter.EnsureOwned(root, Path.Combine(directory, "session.json"));
-                if (!File.Exists(Path.Combine(directory, "session.json"))) throw new CleanupBlockedException("unsafe");
-                runs.Add(IntervalSources.LoadRun(config.OutputDirectory, id));
-            }
-            var verified = new List<MapRecording>();
-            var finalStamps = new List<(string Path, MediaFileStamp Stamp)>();
+            var coverage = ExportCoverage.Load(config.OutputDirectory);
+            foreach (var run in coverage.Runs) _ = IntervalSources.RawPaths(run);
             var media = new MediaExporter(config);
-            foreach (var run in runs) foreach (var map in run.Maps.Where(m => m.Completed && m.FinalPath != null)) {
+            foreach (var run in coverage.Runs.Where(r => r.RecordingStopped)) foreach (var map in run.Maps.Where(m => m.Completed && m.FinalPath != null)) {
                 var path = map.FinalPath!;
                 MediaExporter.EnsureOwned(Path.Combine(config.OutputDirectory, "Completed"), path);
-                if (!File.Exists(path)) throw new CleanupBlockedException("unfinished");
+                if (!File.Exists(path)) continue;
                 var stamp = MediaFileStamp.Read(path);
-                if (receipts.TryGetValue((run.Id, map.Id), out var status)) {
-                    if (status.FinalPath == null || !Same(status.FinalPath, path) || status.FinalFile == null || !status.FinalFile.Matches(path))
-                        throw new CleanupBlockedException("unsafe");
+                if (ExportCoverage.PublishedProof(run, map)) coverage.Trust(run, map, map.ExportedTo!.File);
+                else if (jobs.TryGetValue((run.Id, map.Id), out var job)) {
+                    if (job.Status is not { State: "completed", FinalPath: not null, FinalFile: not null } status ||
+                        !ExportCoverage.Same(status.FinalPath, path) || !status.FinalFile.Matches(path)) continue;
+                    coverage.Trust(run, map, status.FinalFile);
                 } else {
-                    // Older completed recordings have no receipt. Validate them
-                    // once before trusting them to cover retained source clips.
-                    var info = await media.ProbeAsync(path, default);
-                    await media.ValidateAsync(path, info.VideoDuration, default);
+                    // Invalid legacy finals protect that project, not all projects.
+                    try {
+                        var info = await media.ProbeAsync(path, default);
+                        await media.ValidateAsync(path, info.VideoDuration, default);
+                        coverage.Trust(run, map, stamp);
+                    } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
                 }
-                verified.Add(map); finalStamps.Add((path, stamp));
             }
+            coverage.Register();
             var files = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            void AddTree(string directory, bool onlyIntermediate)
+            void AddTree(string directory, bool onlyIntermediate, HashSet<string> target)
             {
                 if (!Directory.Exists(directory)) return;
                 MediaExporter.EnsureOwned(root, Path.Combine(directory, ".ownership-check"));
                 foreach (var path in Directory.EnumerateFileSystemEntries(directory)) {
                     MediaExporter.EnsureOwned(root, Path.Combine(path, ".ownership-check"));
-                    if (Directory.Exists(path)) { AddTree(path, onlyIntermediate); continue; }
+                    if (Directory.Exists(path)) { AddTree(path, onlyIntermediate, target); continue; }
                     MediaExporter.EnsureOwned(root, path);
                     var extension = Path.GetExtension(path).ToLowerInvariant();
                     if (!onlyIntermediate || extension is ".mkv" or ".mp4" or ".mov" or ".avi" or ".wav" or ".aac" or ".ts" or ".flv" ||
-                        extension == ".txt" && (Path.GetFileName(path).StartsWith("graph_", StringComparison.Ordinal) || Path.GetFileName(path).StartsWith("concat_", StringComparison.Ordinal)))
-                        files.Add(path);
+                        extension == ".txt" && (Path.GetFileName(path).StartsWith("graph_", StringComparison.Ordinal) || Path.GetFileName(path).StartsWith("concat_", StringComparison.Ordinal))) target.Add(path);
                 }
             }
-            foreach (var run in runs) {
-                _ = IntervalSources.RawPaths(run); // validate legacy/relative references before any deletion
-                var before = files.Count;
-                AddTree(Path.Combine(run.Directory, "raw"), false);
-                AddTree(Path.Combine(run.Directory, "clips"), false);
-                AddTree(Path.Combine(run.Directory, "jobs"), true);
-                AddTree(Path.Combine(run.Directory, "merge"), true);
-                if (files.Count == before) continue;
-                if (!run.RecordingStopped) throw new CleanupBlockedException("unfinished");
-                foreach (var map in run.Maps) {
-                    if (!map.Completed && !map.SuccessfulClips.Any()) throw new CleanupBlockedException("unfinished");
-                    if (verified.Contains(map)) continue;
-                    if (map.Completed && !map.SuccessfulClips.Any() && map.ManualClips.Count == 0) continue;
-                    var covered = verified.Any(final => final.Sid == map.Sid && final.RouteId == map.RouteId && final.SaveSlot == map.SaveSlot &&
-                        map.ManualClips.Count == 0 && map.SuccessfulClips.All(c => final.SuccessfulClips.Any(f =>
-                            f.Id == c.Id && f.SourceRunId == c.SourceRunId && f.Start <= c.Start && f.RequestedEnd >= c.RequestedEnd)));
-                    if (!covered) throw new CleanupBlockedException("unfinished");
-                }
+            int retained = 0;
+            foreach (var run in coverage.Runs) {
+                var candidates = new HashSet<string>(files.Comparer);
+                AddTree(Path.Combine(run.Directory, "raw"), false, candidates);
+                AddTree(Path.Combine(run.Directory, "clips"), false, candidates);
+                AddTree(Path.Combine(run.Directory, "jobs"), true, candidates);
+                AddTree(Path.Combine(run.Directory, "merge"), true, candidates);
+                if (candidates.Count == 0) continue;
+                if (coverage.CanClean(run, manual: true)) files.UnionWith(candidates);
+                else retained++;
             }
-            // Complete every check before the first deletion, then recheck the
-            // verified outputs and containment while all worker locks are held.
-            if (finalStamps.Any(f => !f.Stamp.Matches(f.Path))) throw new CleanupBlockedException("unsafe");
+            // Save coverage links before deleting anything. HadError remains history.
+            coverage.Save();
+            foreach (var run in coverage.Runs) foreach (var map in run.Maps) {
+                var proof = coverage.Proof(run, map);
+                if (proof == null || !jobs.TryGetValue((run.Id, map.Id), out var job)) continue;
+                var status = job.Status ?? new ProcessingStatus();
+                if (status.State == "completed" && status.FinalFile == proof.File && status.FinalPath == proof.FinalPath) continue;
+                status.State = "completed"; status.Stage = "cleanup"; status.Fraction = 1; status.Error = "";
+                status.FinalPath = proof.FinalPath; status.FinalFile = proof.File;
+                status.FinalSeconds = (await media.ProbeAsync(proof.FinalPath, default)).VideoDuration;
+                status.Updated = DateTimeOffset.UtcNow; status.EstimatedRemainingSeconds = 0;
+                JsonFiles.Save(BackgroundProcessing.StatusPath(job.Path), status);
+            }
+            coverage.EnsureUnchanged(); // Status reconciliation may probe a final; check its fingerprint again before deletion.
             foreach (var path in files) MediaExporter.EnsureOwned(root, path);
             long bytes = 0; int count = 0;
             foreach (var path in files) { var info = new FileInfo(path); if (!info.Exists) continue; bytes += info.Length; File.Delete(path); count++; }
-            return new(count, bytes);
+            return new(count, bytes, retained);
         } finally { foreach (var held in locks) held.Dispose(); }
     }
-    private static bool Same(string a, string b) => Path.GetFullPath(a).Equals(Path.GetFullPath(b),
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }

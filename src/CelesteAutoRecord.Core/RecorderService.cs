@@ -90,7 +90,8 @@ public sealed class RecorderService : IAsyncDisposable
         if (current != null) { Notify("cleanup_busy", error: true); return; }
         try {
             var result = await MaterialCleanup.ClearAsync(getConfig());
-            Notify("cleanup_done", detail: $"{result.Files} / {result.Bytes / 1048576.0:F1} MB");
+            Notify(result.RetainedRuns > 0 ? "cleanup_partial" : "cleanup_done", detail:
+                $"{result.Files} / {result.Bytes / 1048576.0:F1} MB" + (result.RetainedRuns > 0 ? $" / {result.RetainedRuns}" : ""));
         } catch (CleanupBlockedException ex) { Notify("cleanup_" + ex.Reason, error: true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException) {
             Notify("cleanup_unsafe", detail: ex.Message, error: true);

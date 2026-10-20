@@ -62,7 +62,7 @@ public sealed class RecorderHud : Entity
                 var binding = module.Settings.FinishCombination;
                 argument = RecordingChord.Describe(binding.Keys, binding.Buttons);
             }
-            if (notice.Key == "cleanup_done") argument = notice.Detail;
+            if (notice.Key is "cleanup_done" or "cleanup_partial") argument = notice.Detail;
             var text = RecorderText.Format("AUTORECORD_NOTICE_" + notice.Key.ToUpperInvariant(), argument);
             Paint(text, ref y, notice.Error ? Color.OrangeRed : Color.White);
         }

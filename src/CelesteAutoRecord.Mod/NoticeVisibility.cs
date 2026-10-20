@@ -10,5 +10,5 @@ internal static class NoticeVisibility
         "armed" or "started" or "ended" or "stopped" or "merging" or "completed" or "completed_partial" or "completed_user" or
         "not_recording" or "partial" or "connection_lost" or "external_stop" or "respawn_changed" or "error" or "export_failed" or
         "resume_missing" or "resume_failed" or "setup_needed" or "cleanup_deferred" or "finish_confirm" or "finish_unavailable" or
-        "debug_suspended" or "debug_resumed" or "manual_hint" or "manual_saved" or "manual_unavailable" or "completion_wait" or "recording_protected" or "practice_paused" or "practice_resumed" or "cleanup_done";
+        "debug_suspended" or "debug_resumed" or "manual_hint" or "manual_saved" or "manual_unavailable" or "completion_wait" or "recording_protected" or "practice_paused" or "practice_resumed" or "cleanup_done" or "cleanup_partial";
 }
