@@ -18,8 +18,10 @@ internal static partial class Program
         testRoot = Path.GetFullPath(Path.Combine("artifacts", "tests", Guid.NewGuid().ToString("N")));
         Directory.CreateDirectory(testRoot);
         var media = args.Length > 0 ? args[0] : Path.Combine("dist", "CelesteAutoRecord", "tools");
-        config = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "output"), FfmpegPath = Path.Combine(media, "ffmpeg.exe"), FfprobePath = Path.Combine(media, "ffprobe.exe"), UseRespawnPositionJoin = false };
+        config = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "output"), FfmpegPath = Path.Combine(media, "ffmpeg.exe"), FfprobePath = Path.Combine(media, "ffprobe.exe"), UseRespawnPositionJoin = false };
         try {
+            await Test("picture marker checksums, automatic/manual isolation, migration and last-live death boundaries", PictureTimingRules);
+            await Test("verified publication retries transient Windows sharing conflicts and retains both files on persistent failure", TransientPublish);
             await Test("1.5s room returns suppress only checkpoints; death/collection interrupt and timestamps survive buffering", QuickRoomReturns);
             await Test("mode B uses same-room 50px approach plus 1s, bounded 2s fallback and protected baseline; 60ms migration", ApproachModeB);
             await Test("failed lives compact, stationary samples deduplicate and death transfers candidates without copying", RecordingPressure);
@@ -33,6 +35,8 @@ internal static partial class Program
             await Test("ownership checks reject outside files and preserve unrelated data", Ownership);
             await Test("OBS authentication, fragmented/out-of-order replies, errors and disconnect", Protocol);
             await Test("frame-accurate export across source files, two audio tracks, no failed frames", Media);
+            await Test("picture calibration detects real 30/60 FPS encoded markers after scaling, preserves source clocks, retries safely and excludes the header", PictureCalibrationMedia);
+            await Test("automatic F6/save-quit continuation calibrates each raw file independently, joins both visits and excludes both headers", PictureContinuations);
             await Test("recording service filters quick returns, flushes on death and keeps the original OBS-mapped timestamp", QuickReturnService);
             await Test("both modes retain the actual successful video frame at an exact timestamp endpoint", JudgmentFrameProtection);
             await Test("one-second post-roll bounded by death, collection judgment and suspension", Boundaries);
@@ -178,7 +182,7 @@ internal static partial class Program
         });
         try {
             await using var obs = new ObsClient();
-            await obs.ConnectAsync(new RecorderConfig { ObsPort = port, ObsPassword = "test-only" }, default);
+            await obs.ConnectAsync(new RecorderConfig { TimingMode = "Manual", ObsPort = port, ObsPassword = "test-only" }, default);
             var results = await Task.WhenAll(obs.RequestAsync("GetVersion"), obs.RequestAsync("GetRecordStatus"));
             Check(obs.StoppingObservedAt is > 0, "OBS stop event did not establish an independent stop clock anchor.");
             Check(results[0].GetProperty("request").GetString() == "GetVersion" && results[1].GetProperty("request").GetString() == "GetRecordStatus", "Concurrent responses mixed up.");

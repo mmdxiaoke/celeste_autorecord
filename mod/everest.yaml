@@ -1,5 +1,5 @@
 - Name: CelesteAutoRecord
-  Version: 1.1.5
+  Version: 1.1.6
   DLL: CelesteAutoRecord.dll
   Dependencies:
     - Name: Everest

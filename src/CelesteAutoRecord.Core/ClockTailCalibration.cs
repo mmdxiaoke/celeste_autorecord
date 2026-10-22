@@ -13,6 +13,12 @@ public static class ClockTailCalibration
             roundTrip < 0 || roundTrip > 0.1 || Math.Abs(shift) > 0.75) {
             run.ClockTailStatus = "unreliable_tail"; return false;
         }
+        Rebase(run, shift);
+        run.ClockTailCorrectionSeconds = shift; run.ClockTailStatus = "calibrated";
+        return true;
+    }
+    public static void Rebase(RunManifest run, double shift)
+    {
         double T(double time) => Math.Max(0, time + shift);
         double? N(double? time) => time is { } t ? T(t) : null;
         void Clip(SavedClip? clip)
@@ -37,7 +43,5 @@ public static class ClockTailCalibration
         for (int i = 0; i < run.ExcludedIntervals.Count; i++) {
             var range = run.ExcludedIntervals[i]; run.ExcludedIntervals[i] = range with { Start = T(range.Start), End = T(range.End) };
         }
-        run.ClockTailCorrectionSeconds = shift; run.ClockTailStatus = "calibrated";
-        return true;
     }
 }

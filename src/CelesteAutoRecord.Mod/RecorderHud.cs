@@ -35,6 +35,7 @@ public sealed class RecorderHud : Entity
     }
     public override void Render()
     {
+        if (module.Calibration.Active) { module.Calibration.Render(); return; }
         if (module.HideRecordingInfo) return;
         var y = 36f;
         var status = module.Recorder.Status;

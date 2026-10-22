@@ -10,7 +10,7 @@ $settings = [ordered]@{
     ObsHost = '127.0.0.1'; ObsPort = 4455; ObsPassword = ''
     OutputDirectory = (Join-Path $videos 'CelesteAutoRecord')
     FfmpegPath = (Join-Path $MediaDirectory 'ffmpeg.exe'); FfprobePath = (Join-Path $MediaDirectory 'ffprobe.exe')
-    CaptureOffsetMs = 0; SyncObsClock = $true; RespawnDelayMs = 60; RespawnTimingProfileVersion = 1; IgnoreQuickRoomReturns = $true; DeathGuardMs = 50; PostRollSeconds = 1; CompletionBufferMs = 5000
+    TimingMode = 'Automatic'; TimingProfileVersion = 2; CaptureOffsetMs = 0; SyncObsClock = $true; RespawnDelayMs = 0; RespawnTimingProfileVersion = 2; IgnoreQuickRoomReturns = $true; DeathGuardMs = 0; PostRollSeconds = 1; CompletionBufferMs = 5000
     Crf = 18; CleanRawAfterExport = $true; RemoveBlackFrames = $true; SuspendAsDeath = $true
     BlackDetectionProfileVersion = 2; BlackPixelThreshold = 0.05; BlackPictureThreshold = 0.975
     TelescopeCameraTolerancePixels = 2; RemoveTelescopeSegments = $true
@@ -18,7 +18,11 @@ $settings = [ordered]@{
 if (Test-Path -LiteralPath $ConfigPath) {
     $saved = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($key in @($settings.Keys)) { if ($null -ne $saved.PSObject.Properties[$key]) { $settings[$key] = $saved.$key } }
-    if ($null -eq $saved.PSObject.Properties['RespawnTimingProfileVersion'] -and $settings.RespawnDelayMs -eq 120) { $settings.RespawnDelayMs = 60 }
+    if ($null -eq $saved.PSObject.Properties['TimingProfileVersion']) {
+        $settings.TimingMode = 'Automatic'
+        if ($settings.RespawnDelayMs -in @(60,120)) { $settings.RespawnDelayMs = 0 }
+        if ($settings.DeathGuardMs -eq 50) { $settings.DeathGuardMs = 0 }
+    }
     if ($null -eq $saved.PSObject.Properties['BlackDetectionProfileVersion'] -and $settings.BlackPixelThreshold -eq 0.02 -and $settings.BlackPictureThreshold -eq 0.995) {
         $settings.BlackPixelThreshold = 0.05; $settings.BlackPictureThreshold = 0.975
     }
@@ -94,7 +98,7 @@ Add-Field $advanced 'ObsPort' 'OBS 端口' 15
 Add-Field $advanced 'ObsPassword' 'OBS 密码' 55 $true
 Add-Field $advanced 'FfmpegPath' 'FFmpeg（已自动配置）' 95
 Add-Field $advanced 'FfprobePath' 'FFprobe（已自动配置）' 135
-Add-Field $advanced 'CaptureOffsetMs' '采集延迟补偿（毫秒）' 175
+Add-Field $advanced 'CaptureOffsetMs' '手动补偿（仅手动模式）' 175
 Add-Field $advanced 'RespawnDelayMs' '复活后缓冲（毫秒）' 215
 Add-Field $advanced 'DeathGuardMs' '死亡前保护（毫秒）' 255
 Add-Field $advanced 'PostRollSeconds' '收集/手动判定延长（秒）' 295
@@ -111,11 +115,16 @@ $telescope.Location=New-Object Drawing.Point(15,535); $telescope.Size=New-Object
 $suspend = New-Object Windows.Forms.CheckBox
 $suspend.Text='F6 与保存退出视为死亡（关闭则保留退出前的存活尾段）'; $suspend.Checked=[bool]$settings.SuspendAsDeath
 $suspend.Location=New-Object Drawing.Point(15,575); $suspend.Size=New-Object Drawing.Size(650,30); $advanced.Controls.Add($suspend)
+$automatic = New-Object Windows.Forms.CheckBox
+$automatic.Text='自动画面校准（推荐，每份原片开头约2秒，成片不含标记）'; $automatic.Checked=$settings.TimingMode -eq 'Automatic'
+$automatic.Location=New-Object Drawing.Point(15,615); $automatic.Size=New-Object Drawing.Size(650,30); $advanced.Controls.Add($automatic)
+$controls.CaptureOffsetMs.Enabled = -not $automatic.Checked
+$automatic.Add_CheckedChanged({ $controls.CaptureOffsetMs.Enabled = -not $automatic.Checked })
 $tip=New-Object Windows.Forms.Label
-$tip.Text='延迟补偿：正数向后移动剪辑时间，须按本机录像校准；时钟校对不会自动测出采集延迟。' + [Environment]::NewLine + '亮度越大、画面比例越小，黑屏判定越宽松；过宽会误删正常暗景。模式A忽略固定延长秒数。' + [Environment]::NewLine + '望远镜须等镜头接近正常跟随位置，连续两帧才结束剪除；容差为游戏坐标像素（0–32，默认 2）。'
+$tip.Text='自动模式按本次OBS画面测量时间，忽略旧手动补偿；校准失败保留原片并报错。请完整捕获游戏画面及HUD。' + [Environment]::NewLine + '关闭自动校准才使用手动补偿，正数向后移动剪辑时间；每台设备单独调整。' + [Environment]::NewLine + '复活/死亡固定缓冲默认0，仍检查存活、可见、转场及连续两帧；复活起点回填首次可见时刻。' + [Environment]::NewLine + '亮度越大、画面比例越小，黑屏判定越宽松；过宽会误删暗景。望远镜回位容差默认2像素。'
 $tip.Text += [Environment]::NewLine + '关卡结束缓冲默认 5000 毫秒，范围 0–5000；有结算图时从图片完整显示后开始计时。'
 $tip.Text += [Environment]::NewLine + 'F6 / 保存退出默认按死亡规则截断；续录时按当前复活点确定接点，未确认成功的尝试不保留。'
-$tip.Location=New-Object Drawing.Point(15,615); $tip.Size=New-Object Drawing.Size(650,180); $advanced.Controls.Add($tip)
+$tip.Location=New-Object Drawing.Point(15,655); $tip.Size=New-Object Drawing.Size(650,210); $advanced.Controls.Add($tip)
 $save=New-Object Windows.Forms.Button
 $save.Text='保存设置'; $save.Location=New-Object Drawing.Point(545,485); $save.Size=New-Object Drawing.Size(170,40)
 function Save-AutoRecordSettings {
@@ -133,6 +142,7 @@ function Save-AutoRecordSettings {
         $settings.CleanRawAfterExport=$clean.Checked
         $settings.RemoveBlackFrames=$black.Checked
         $settings.SyncObsClock=$clock.Checked
+        $settings.TimingMode=if ($automatic.Checked) { 'Automatic' } else { 'Manual' }
         $settings.RemoveTelescopeSegments=$telescope.Checked
         $settings.SuspendAsDeath=$suspend.Checked
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ConfigPath))) | Out-Null

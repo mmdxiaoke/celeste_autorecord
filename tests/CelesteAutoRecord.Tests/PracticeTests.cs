@@ -19,7 +19,7 @@ internal static partial class Program
             Apply(ledger, GameEventKind.Checkpoint, 4, "D"); Apply(ledger, GameEventKind.Complete, 5, "D");
             Check(run.ExcludedIntervals is [{ Start: 1.5, End: 3, Reason: "speedrun-state" }], "Duplicate practice signals changed exclusion bounds.");
             JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
-            var keepTelescope = new RecorderConfig { FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, RemoveTelescopeSegments = false };
+            var keepTelescope = new RecorderConfig { TimingMode = "Manual", FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, RemoveTelescopeSegments = false };
             var media = new MediaExporter(keepTelescope); await IntervalSources.BindAsync(run, media, default);
             var output = await media.CompleteAsync(run, ledger.Current, default);
             Check((await Pixels(output, "practice-" + modeA)).Length / 12 == 210 && (await media.ProbeAsync(output, default)).AudioTracks == 2,
@@ -46,7 +46,7 @@ internal static partial class Program
         await finished.WaitAsync(TimeSpan.FromSeconds(30));
         var stopped = NoticeTask(service, "stopped"); service.Toggle(); await stopped.WaitAsync(TimeSpan.FromSeconds(5));
         Check(!service.Status.Armed, "Ctrl+O could not disarm after rendering was queued.");
-        var menus = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "protected-menus"), RecordMenusAndLobbies = true,
+        var menus = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "protected-menus"), RecordMenusAndLobbies = true,
             FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath };
         await using var menuService = new RecorderService(() => menus, () => new FakeObs { Source = fixture });
         started = NoticeTask(menuService, "started"); menuService.Toggle(); await started.WaitAsync(TimeSpan.FromSeconds(10));

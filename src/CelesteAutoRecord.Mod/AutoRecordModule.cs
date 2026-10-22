@@ -45,9 +45,14 @@ public sealed class AutoRecordModule : EverestModule
     private string? debugResumeFrom;
     private double nextAdvance;
     private double lastGameplayTime;
+    private double? eventFrameTime;
     private MapInfo? sampleMap;
     private readonly CollectibleTracker collectibles = new();
     private readonly VisibleStartGate visibleStart = new();
+    internal readonly CaptureCalibrationDisplay Calibration = new();
+    private MapInfo? visibleMap;
+    private PlayerPosition? visiblePosition;
+    private Vector2? visibleSpawn;
     private string toolsDirectory = "";
     private Task? configurationTask;
     private string ConfigPath => Path.Combine(Everest.PathSettings, "AutoRecord", "config.json");
@@ -62,7 +67,7 @@ public sealed class AutoRecordModule : EverestModule
             config.UseRespawnPositionJoin = Settings.UseRespawnPositionJoin;
             config.IgnoreQuickRoomReturns = Settings.IgnoreQuickRoomReturns;
             return config;
-        });
+        }, calibrationDisplay: Calibration);
         Recorder.Notification += OnNotice;
         Recorder.ResumeProcessing();
         Everest.Events.Level.OnEnter += Enter;
@@ -78,6 +83,7 @@ public sealed class AutoRecordModule : EverestModule
     public override void Initialize() { if (Engine.Scene != null) AttachHud(Engine.Scene); }
     public override void Unload()
     {
+        Calibration.End(); Calibration.Update(null);
         FinishCompletionEarly();
         completionPicture.Reset();
         Everest.Events.Level.OnEnter -= Enter;
@@ -126,7 +132,7 @@ public sealed class AutoRecordModule : EverestModule
         menu.Add(CreateRecordingModeOption());
         menu.Add(CreateRetentionOption());
         var configure = new TextMenu.Button(RecorderText.Get("AUTORECORD_CONFIGURE"));
-        configure.Disabled = Recorder.Status.State is "connecting" or "stopping" || Recorder.Status.Recording;
+        configure.Disabled = Recorder.Status.State is "connecting" or "stopping" or "calibrating" || Recorder.Status.Recording;
         menu.Add(configure.Pressed(OpenConfiguration));
         menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_DIAGNOSE")).Pressed(() => Recorder.Diagnose()));
         menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_RETRY_PROCESSING")).Pressed(() => Recorder.ResumeProcessing(true)));
@@ -146,7 +152,7 @@ public sealed class AutoRecordModule : EverestModule
             value => RecorderText.Get(value == 0 ? "AUTORECORD_MODE_A" : "AUTORECORD_MODE_B"), 0, 1,
             Settings.Mode == RecordingMode.ModeB ? 1 : 0);
         option.Change(value => Settings.Mode = value == 0 ? RecordingMode.ModeA : RecordingMode.ModeB);
-        option.Disabled = Recorder.Status.Recording || Recorder.Status.State is "connecting" or "stopping";
+        option.Disabled = Recorder.Status.Recording || Recorder.Status.State is "connecting" or "stopping" or "calibrating";
         return option;
     }
     internal TextMenu.OnOff CreateRetentionOption(string? configPath = null)
@@ -162,12 +168,12 @@ public sealed class AutoRecordModule : EverestModule
                 JsonFiles.Save(path, config);
             } catch (Exception ex) { option.Index = value ? 0 : 1; OnNotice(new Notice("error", Detail: ex.Message, Error: true)); }
         });
-        option.Disabled |= Recorder.Status.Recording || Recorder.Status.State is "connecting" or "stopping";
+        option.Disabled |= Recorder.Status.Recording || Recorder.Status.State is "connecting" or "stopping" or "calibrating";
         return option;
     }
     private void OpenConfiguration()
     {
-        if (Recorder.Status.State is "connecting" or "stopping" || Recorder.Status.Recording) return;
+        if (Recorder.Status.State is "connecting" or "stopping" or "calibrating" || Recorder.Status.Recording) return;
         if (!OperatingSystem.IsWindows()) { OnNotice(new Notice("error", Detail: "Edit " + ConfigPath, Error: true)); return; }
         try {
             if (configurationTask is { IsCompleted: false }) return;
@@ -177,6 +183,8 @@ public sealed class AutoRecordModule : EverestModule
     }
     internal void Tick()
     {
+        Calibration.Update(Engine.Scene);
+        if (Calibration.Active) return;
         AdvanceCompletion(RecordClock.Now);
         if (lastExtraCapture != Settings.RecordMenusAndLobbies) RefreshLocation(Engine.Scene);
         static bool ControllerHeld(ButtonBinding binding) => binding.Buttons.Count > 0 && MInput.GamePads.Any(pad =>
@@ -237,7 +245,7 @@ public sealed class AutoRecordModule : EverestModule
     }
     private void Toggle()
     {
-        if (Recorder.Status.Recording || Recorder.Status.State is "connecting" or "stopping" || pendingCompletion != null) {
+        if (Recorder.Status.Recording || Recorder.Status.State is "connecting" or "stopping" or "calibrating" || pendingCompletion != null) {
             OnNotice(new Notice("recording_protected")); return;
         }
         FinishCompletionEarly();
@@ -333,25 +341,31 @@ public sealed class AutoRecordModule : EverestModule
         // later in the same call. Only subsequent completed updates can start.
         if (!initialized || died) visibleStart.Reset();
     }
-    private void StartVisible(Level level, Player player)
+    private void StartVisible(Level level, Player player, double frameTime)
     {
         if (isLobby && !Settings.RecordMenusAndLobbies) return;
-        if (!visibleStart.Ready(GameplayVisibility.CanStart(level, player), RecordClock.Now, died || resuming || debugResumeFrom != null ? Recorder.RespawnDelayMs : 0)) return;
+        bool visible = GameplayVisibility.CanStart(level, player);
+        int delay = died || resuming || debugResumeFrom != null ? Recorder.RespawnDelayMs : 0;
+        if (visible && visibleStart.FirstVisibleAt == null) {
+            visibleMap = Info(level); visiblePosition = Position(level); visibleSpawn = level.Session.RespawnPoint;
+            collectibles.Reset(level.Session);
+        }
+        if (!visibleStart.Ready(visible, frameTime, delay)) return;
+        var entry = visibleMap ?? Info(level);
+        var start = visibleStart.StartTime(delay);
         if (!initialized) {
             initialized = true;
             judgmentGuardActive = false;
-            spawnPoint = level.Session.RespawnPoint;
-            room = level.Session.Level;
-            collectibles.Reset(level.Session);
-            Send(GameEventKind.MapStart, level);
+            spawnPoint = visibleSpawn;
+            room = entry.Room;
+            Recorder.Submit(new(GameEventKind.MapStart, entry, start, Position: visiblePosition));
             pendingDebugMap = null;
             debugResumeFrom = null;
         } else if (died) {
             died = false;
-            spawnPoint = level.Session.RespawnPoint;
-            room = level.Session.Level;
-            collectibles.Reset(level.Session);
-            Send(GameEventKind.Respawn, level);
+            spawnPoint = visibleSpawn;
+            room = entry.Room;
+            Recorder.Submit(new(GameEventKind.Respawn, entry, start, Position: visiblePosition));
         }
     }
     private void Die(Player player)
@@ -363,19 +377,30 @@ public sealed class AutoRecordModule : EverestModule
         finishConfirmation.Reset();
         visibleStart.Reset();
         nextAdvance = 0;
-        Send(GameEventKind.Death, level);
+        var now = RecordClock.Now;
+        Recorder.Submit(new(GameEventKind.Death, Info(level), now, Position: Position(level),
+            LastAliveTime: now - lastGameplayTime is >= 0 and <= .1 ? lastGameplayTime : null));
         telescopeActive = false;
         telescopeUsage.Reset();
     }
     private void AfterUpdate(Level level)
     {
+        var frameTime = RecordClock.Now;
+        Calibration.GameUpdated(frameTime);
+        eventFrameTime = frameTime;
+        try { AfterGameplayUpdate(level, frameTime); }
+        finally { eventFrameTime = null; }
+    }
+    private void AfterGameplayUpdate(Level level, double frameTime)
+    {
+        if (Calibration.Active) return;
         if (initialized && !completed && Settings.SkipSavedStateRecording && SpeedrunState.HasSave && !ReferenceEquals(session, level.Session))
             EnsureSession(level.Session);
         if (completed) return;
         if (isLobby && !Settings.RecordMenusAndLobbies) return;
         var player = level.Tracker.GetEntity<Player>();
         if (player == null || player.Dead) { visibleStart.Reset(); return; }
-        if (!initialized || died) StartVisible(level, player);
+        if (!initialized || died) StartVisible(level, player, frameTime);
         if (!initialized || died) return;
         if (!Recorder.Status.Recording) return;
         var practice = UpdateSpeedrunGuard(level);
@@ -387,7 +412,7 @@ public sealed class AutoRecordModule : EverestModule
             Send(looking ? GameEventKind.TelescopeStart : GameEventKind.TelescopeEnd, level);
         }
         if (telescopeActive || practice) return;
-        if (!level.FrozenOrPaused && GameplayVisibility.CanStart(level, player)) lastGameplayTime = RecordClock.Now;
+        if (!level.FrozenOrPaused && GameplayVisibility.CanStart(level, player)) lastGameplayTime = frameTime;
         if (!level.Transitioning) InspectSpawn(level);
         InspectCollectibles(level);
         if (nextAdvance > 0 && RecordClock.Now >= nextAdvance && !level.FrozenOrPaused) {
@@ -398,7 +423,7 @@ public sealed class AutoRecordModule : EverestModule
             sampleMap ??= Info(level);
             if (sampleMap.Room != level.Session.Level || sampleMap.RespawnPosition?.X != level.Session.RespawnPoint?.X || sampleMap.RespawnPosition?.Y != level.Session.RespawnPoint?.Y)
                 sampleMap = Info(level);
-            Recorder.Submit(new(GameEventKind.PositionSample, sampleMap, RecordClock.Now, Position: new(player.Position.X, player.Position.Y, level.Session.Level)));
+            Recorder.Submit(new(GameEventKind.PositionSample, sampleMap, frameTime, Position: new(player.Position.X, player.Position.Y, level.Session.Level)));
         }
     }
     private void InspectCollectibles(Level level)
@@ -413,7 +438,7 @@ public sealed class AutoRecordModule : EverestModule
     {
         if (Engine.Scene is not Level level || !initialized || died || completed || isLobby && !Settings.RecordMenusAndLobbies || string.IsNullOrWhiteSpace(identifier)) return;
         if (UpdateSpeedrunGuard(level)) return;
-        Recorder.Submit(new GameEvent(GameEventKind.Collectible, Info(level), RecordClock.Now, identifier, Position(level)));
+        Recorder.Submit(new GameEvent(GameEventKind.Collectible, Info(level), eventFrameTime ?? RecordClock.Now, identifier, Position(level)));
         nextAdvance = Recorder.UsesRespawnPositionJoin ? 0 : RecordClock.Now + Recorder.PostRollSeconds + 0.025;
     }
     private void InspectSpawn(Level level)
@@ -536,7 +561,7 @@ public sealed class AutoRecordModule : EverestModule
     private void Send(GameEventKind kind, Level level)
     {
         sampleMap = Info(level);
-        Recorder.Submit(new GameEvent(kind, sampleMap, RecordClock.Now, Position: Position(level)));
+        Recorder.Submit(new GameEvent(kind, sampleMap, eventFrameTime ?? RecordClock.Now, Position: Position(level)));
         if (kind == GameEventKind.Checkpoint) nextAdvance = Recorder.UsesRespawnPositionJoin ? 0 : RecordClock.Now + Recorder.PostRollSeconds + 0.025;
     }
     private static PlayerPosition? Position(Level level)

@@ -227,6 +227,7 @@ public static class BackgroundProcessing
                 } else {
                     SaveStatus("cutting");
                     await media.CheckToolsAsync(default);
+                    await PictureClockCalibration.ApplyAsync(run, job.Media, default);
                     await IntervalSources.BindAsync(run, media, default);
                     JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
                     var export = await media.CompleteWithResultAsync(run, map, default, verified, progress.Slice(0, 0.97));
@@ -235,7 +236,7 @@ public static class BackgroundProcessing
                     progress.Update(0.97, "publishing"); SaveStatus("publishing");
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     // Always replace only this job's deterministic final name.
-                    File.Move(verified, destination, true);
+                    await VerifiedMediaPublish.MoveAsync(verified, destination, default);
                     map.FinalPath = destination;
                     JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
                 }
@@ -251,6 +252,8 @@ public static class BackgroundProcessing
                 status.Fraction = 1; SaveStatus("completed");
                 return 0;
             } catch (Exception ex) {
+                try { File.AppendAllText(Path.Combine(Path.GetDirectoryName(jobPath)!, "processing.log"), ex + Environment.NewLine); }
+                catch (Exception logError) when (logError is IOException or UnauthorizedAccessException) { }
                 if (run != null) { run.HadError = true; JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run); }
                 status.Error = ex.Message; SaveStatus("failed"); return 1;
             }

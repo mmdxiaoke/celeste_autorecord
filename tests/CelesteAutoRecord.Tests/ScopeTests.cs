@@ -4,6 +4,7 @@ using CelesteAutoRecord.Core;
 internal static partial class Program
 {
     private static RecorderConfig ScopeConfig(string name) => new() {
+        TimingMode = "Manual",
         OutputDirectory = Path.Combine(testRoot, name), FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath
     };
     private static async Task CaptureScope()

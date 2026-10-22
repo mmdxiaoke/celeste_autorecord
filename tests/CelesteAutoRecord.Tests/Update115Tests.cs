@@ -54,7 +54,7 @@ internal static partial class Program
         Check(immediate.Current!.SuccessfulClips.Single().RequestedEnd == 1, "Death guard moved before confirmed success.");
         var configPath = Path.Combine(testRoot, "respawn-default-migration.json");
         JsonFiles.Save(configPath, new { OutputDirectory = testRoot, RespawnDelayMs = 120 });
-        Check(RecorderConfig.Load(configPath).RespawnDelayMs == 60 && new RecorderConfig().IgnoreQuickRoomReturns, "New respawn/default room guard migration failed.");
+        Check(RecorderConfig.Load(configPath).RespawnDelayMs == 0 && new RecorderConfig().IgnoreQuickRoomReturns, "New respawn/default room guard migration failed.");
         JsonFiles.Save(configPath, new { OutputDirectory = testRoot, RespawnDelayMs = 200 });
         Check(RecorderConfig.Load(configPath).RespawnDelayMs == 200, "Custom respawn delay was overwritten.");
         return Task.CompletedTask;
@@ -124,7 +124,7 @@ internal static partial class Program
     private static async Task QuickReturnService()
     {
         foreach (var enabled in new[] { true, false }) {
-            var options = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "quick-return-service-" + enabled),
+            var options = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "quick-return-service-" + enabled),
                 FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, UseRespawnPositionJoin = true, IgnoreQuickRoomReturns = enabled };
             var fake = new FakeObs { Source = fixture };
             await using var service = new RecorderService(() => options, () => fake, LaunchTestJob);

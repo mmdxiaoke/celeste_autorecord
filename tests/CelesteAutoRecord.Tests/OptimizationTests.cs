@@ -42,7 +42,7 @@ internal static partial class Program
         await IntervalSources.BindAsync(run, media, default);
         var saved = JsonFiles.ReadManifest(Path.Combine(run.Directory, "session.json"));
         Check(saved.RawMedia.Count == 1 && Math.Abs(saved.RawMedia.Values.Single().Info.FrameDuration - 1.0 / 60) < 0.0001, "Closed-file duration/frame timing was not persisted.");
-        var unavailable = new RecorderConfig { FfprobePath = Path.Combine(root, "missing-probe.exe"), FfmpegPath = Path.Combine(root, "missing-encoder.exe") };
+        var unavailable = new RecorderConfig { TimingMode = "Manual", FfprobePath = Path.Combine(root, "missing-probe.exe"), FfmpegPath = Path.Combine(root, "missing-encoder.exe") };
         var cachedMedia = new MediaExporter(unavailable);
         Check((await cachedMedia.ProbeClosedAsync(saved, raw, default)).VideoDuration > 2.9, "A restarted worker re-probed an unchanged closed recording.");
         var writeTime = File.GetLastWriteTimeUtc(raw); File.SetLastWriteTimeUtc(raw, writeTime.AddSeconds(1));

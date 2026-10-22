@@ -6,7 +6,7 @@ internal static partial class Program
     {
         (RecorderConfig Config, RunManifest Run, MapRecording Map, string Job, string Raw, string Final) Fixture(string state = "completed", RecorderConfig? shared = null)
         {
-            var options = shared ?? new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "cleanup-" + Guid.NewGuid().ToString("N")),
+            var options = shared ?? new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "cleanup-" + Guid.NewGuid().ToString("N")),
                 FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath };
             var run = new RunManifest { OutputDirectory = options.OutputDirectory, RecordingStopped = true, RawFiles = ["0.mkv"] };
             run.Directory = IntervalSources.RunDirectory(run.OutputDirectory, run.Id);
@@ -111,7 +111,7 @@ internal static partial class Program
 
     private static async Task RetryCleanup()
     {
-        var options = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "retry-cleanup"), FfmpegPath = config.FfmpegPath,
+        var options = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "retry-cleanup"), FfmpegPath = config.FfmpegPath,
             FfprobePath = config.FfprobePath, CleanRawAfterExport = true };
         var run = new RunManifest { OutputDirectory = options.OutputDirectory, RecordingStopped = true, RawFiles = ["0.mkv"] };
         run.Directory = IntervalSources.RunDirectory(run.OutputDirectory, run.Id);

@@ -21,7 +21,7 @@ internal static partial class Program
         Check(ObsClock.EstimateOrDefault([new(1, 2, 1)], -90) == -90, "Poor clock samples prevented recording instead of retaining its anchor.");
         Check(new RecorderConfig().TelescopeCameraTolerancePixels == 2, "Portable camera tolerance default changed.");
         foreach (var tolerance in new[] { -1, 33, double.NaN, double.PositiveInfinity }) {
-            var invalid = new RecorderConfig { TelescopeCameraTolerancePixels = tolerance };
+            var invalid = new RecorderConfig { TimingMode = "Manual", TelescopeCameraTolerancePixels = tolerance };
             var rejected = false;
             try { invalid.Validate(); } catch (ArgumentException) { rejected = true; }
             Check(rejected, "Invalid telescope camera tolerance was accepted.");
@@ -52,7 +52,7 @@ internal static partial class Program
         next.Maps.Add(imported);
         var resumed = await media.CompleteAsync(next, imported, default);
         Check((await Pixels(resumed, "telescope-imported")).Length / 12 == 270, "Imported clips lost their original telescope exclusions.");
-        var keep = new RecorderConfig { FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, RemoveTelescopeSegments = false };
+        var keep = new RecorderConfig { TimingMode = "Manual", FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, RemoveTelescopeSegments = false };
         var uncut = await new MediaExporter(keep).CompleteAsync(next, imported, default, Path.Combine(next.Directory, "telescope-kept.mkv"));
         Check((await Pixels(uncut, "telescope-disabled-import")).Length / 12 == 360 && (await media.ProbeAsync(uncut, default)).AudioTracks == 2,
             "Disabled telescope editing still cut imported viewing frames or audio.");
@@ -67,7 +67,7 @@ internal static partial class Program
         await MediaExporter.ProcessAsync(config.FfmpegPath, ["-v", "error", "-f", "lavfi", "-i",
             "color=c=red:s=160x90:r=60:d=1.5,drawbox=color=black:t=fill:enable='between(n,30,59)',drawbox=color=white:x=0:y=0:w=25:h=8:t=fill:enable='between(n,30,59)',drawbox=color=white:x=0:y=84:w=25:h=5:t=fill:enable='between(n,30,59)',drawbox=color=0x101010:t=fill:enable='gte(n,60)'",
             "-c:v", "libx264", "-crf", "0", "-threads", "2", input], default);
-        var strict = new RecorderConfig { FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, BlackPixelThreshold = 0.02, BlackPictureThreshold = 0.995 };
+        var strict = new RecorderConfig { TimingMode = "Manual", FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, BlackPixelThreshold = 0.02, BlackPictureThreshold = 0.995 };
         Check((await new BlackFrameCleaner(strict).DetectAsync(input, default)).Count == 0, "Corner overlays did not reproduce the old black-screen miss.");
         var output = Path.Combine(root, "clean.mkv");
         var result = await new BlackFrameCleaner(config).CleanAsync(input, output, Path.Combine(root, "scratch"), default);
@@ -81,7 +81,7 @@ internal static partial class Program
         Check(custom.BlackPixelThreshold == 0.03 && custom.BlackPictureThreshold == 0.97, "Custom black thresholds were overwritten.");
         JsonFiles.Save(legacy, strict);
         Check(RecorderConfig.Load(legacy).BlackPictureThreshold == 0.995, "Explicit advanced strict settings were overwritten.");
-        JsonFiles.Save(legacy, new RecorderConfig { OutputDirectory = config.OutputDirectory, FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath,
+        JsonFiles.Save(legacy, new RecorderConfig { TimingMode = "Manual", OutputDirectory = config.OutputDirectory, FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath,
             BlackPictureThreshold = 0.95, CompletionBufferMs = 1000 });
         var previous = RecorderConfig.Load(legacy);
         Check(previous.BlackPictureThreshold == 0.95 && previous.CompletionBufferMs == 1000, "Updating defaults overwrote an existing explicit configuration.");

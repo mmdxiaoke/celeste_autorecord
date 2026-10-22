@@ -13,6 +13,8 @@ internal sealed class VisibleStartGate
 {
     private double? visibleSince;
     private int updates;
+    public double? FirstVisibleAt => visibleSince;
+    public double StartTime(int delayMs) => (visibleSince ?? throw new InvalidOperationException("No visible start.")) + delayMs / 1000d;
     public void Reset() { visibleSince = null; updates = 0; }
     public bool Ready(bool visible, double now, int delayMs)
     {

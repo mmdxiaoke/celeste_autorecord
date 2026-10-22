@@ -84,7 +84,7 @@ internal static partial class Program
     }
     private static async Task PositionJoinService()
     {
-        var beta = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "beta-output"), FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath,
+        var beta = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "beta-output"), FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath,
             UseRespawnPositionJoin = true, CleanRawAfterExport = true };
         var fake = new FakeObs { Source = fixture };
         await using var service = new RecorderService(() => beta, () => fake, LaunchTestJob);

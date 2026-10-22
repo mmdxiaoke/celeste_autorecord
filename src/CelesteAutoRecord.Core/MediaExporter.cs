@@ -292,7 +292,7 @@ public sealed class MediaExporter(RecorderConfig config)
         }
         // A failed retry must not overwrite an earlier completed output. Even
         // direct recovery callers publish only after the candidate was verified.
-        File.Move(candidate, output, true);
+        await VerifiedMediaPublish.MoveAsync(candidate, output, token);
         TransferCache(candidate, output);
         checkpoints.Save(finalKey, new EncodedCheckpoint(MediaFileStamp.Read(output), await ProbeAsync(output, token), true));
     }

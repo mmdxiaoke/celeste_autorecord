@@ -20,6 +20,7 @@ public sealed class RecorderService : IAsyncDisposable
     }
     private readonly Func<RecorderConfig> getConfig;
     private readonly Func<IObsClient> createObs;
+    private readonly ICaptureCalibrationDisplay? calibrationDisplay;
     private readonly Channel<Func<Task>> commands = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Action<string, RecorderConfig> launchProcessing;
     private readonly Dictionary<string, double> processingJobs = new();
@@ -34,7 +35,7 @@ public sealed class RecorderService : IAsyncDisposable
     private bool armed, disposed;
     private volatile bool stopRequested;
     private int pendingJobs, monitorQueued;
-    private int respawnDelayMs = 60;
+    private int respawnDelayMs;
     private int completionBufferMs = 5000;
     private double telescopeCameraTolerancePixels = 2;
     private bool removeTelescopeSegments = true;
@@ -46,10 +47,12 @@ public sealed class RecorderService : IAsyncDisposable
     public double TelescopeCameraTolerancePixels => Volatile.Read(ref telescopeCameraTolerancePixels);
     public bool RemovesTelescopeSegments => Volatile.Read(ref removeTelescopeSegments);
     public event Action<Notice>? Notification;
-    public RecorderService(Func<RecorderConfig> getConfig, Func<IObsClient>? createObs = null, Action<string, RecorderConfig>? launchProcessing = null)
+    public RecorderService(Func<RecorderConfig> getConfig, Func<IObsClient>? createObs = null, Action<string, RecorderConfig>? launchProcessing = null,
+        ICaptureCalibrationDisplay? calibrationDisplay = null)
     {
         this.getConfig = getConfig;
         this.createObs = createObs ?? (() => new ObsClient());
+        this.calibrationDisplay = calibrationDisplay;
         this.launchProcessing = launchProcessing ?? ((path, config) => BackgroundProcessing.Launch(path,
             config.BackgroundToolsDirectory ?? throw new InvalidOperationException("Background tools directory is not configured.")));
         commandTask = Task.Run(CommandLoopAsync);
@@ -206,8 +209,10 @@ public sealed class RecorderService : IAsyncDisposable
             await CheckVersionAsync(obs);
             var before = await obs.RequestAsync("GetRecordStatus", token: shutdown.Token);
             if (before.GetProperty("outputActive").GetBoolean()) throw new InvalidOperationException("OBS is already recording. Finish that recording first.");
-            var run = new RunManifest { OutputDirectory = Path.GetFullPath(config.OutputDirectory), CaptureOffsetMs = config.CaptureOffsetMs,
-                IncludeJudgmentFrames = true, ClockTailStatus = config.SyncObsClock ? "pending" : "disabled" };
+            if (config.TimingMode == "Automatic" && calibrationDisplay == null)
+                throw new InvalidOperationException("Automatic timing requires the in-game calibration display. Select Manual timing for captures without the game adapter.");
+            var run = new RunManifest { OutputDirectory = Path.GetFullPath(config.OutputDirectory), CaptureOffsetMs = config.EffectiveCaptureOffsetMs,
+                IncludeJudgmentFrames = true, ClockTailStatus = config.TimingMode == "Automatic" ? "picture_pending" : config.SyncObsClock ? "pending" : "disabled" };
             run.Directory = IntervalSources.RunDirectory(run.OutputDirectory, run.Id);
             var raw = Path.Combine(run.Directory, "raw");
             Directory.CreateDirectory(raw);
@@ -215,6 +220,14 @@ public sealed class RecorderService : IAsyncDisposable
             ctx = new Context(config, run, obs);
             run.OriginalObsDirectory = (await obs.RequestAsync("GetRecordDirectory", token: shutdown.Token)).GetProperty("recordDirectory").GetString()!;
             Save(ctx);
+            if (config.TimingMode == "Automatic") {
+                SetState(false, "calibrating"); Notify("calibrating");
+                calibrationDisplay!.Begin();
+                for (int i = 0; calibrationDisplay.Snapshot().Count < 2; i++) {
+                    if (i >= 100 || stopRequested) throw new IOException("Calibration overlay could not render. Return to a normal map or overworld and try again.");
+                    await Task.Delay(50, shutdown.Token);
+                }
+            }
             await obs.RequestAsync("SetRecordDirectory", new { recordDirectory = raw }, shutdown.Token);
             await obs.RequestAsync("StartRecord", token: shutdown.Token);
             ctx.OwnsRecording = true;
@@ -239,6 +252,19 @@ public sealed class RecorderService : IAsyncDisposable
                 }
                 ctx.TimeOffset = ObsClock.EstimateOrDefault(ctx.Run.ClockSamples, ctx.TimeOffset);
             }
+            if (config.TimingMode == "Automatic") {
+                await Task.Delay(2000, shutdown.Token);
+                if (stopRequested) throw new OperationCanceledException("Calibration cancelled.");
+                run.PictureCalibration = new() { RecordingOffset = ctx.TimeOffset, Observations = calibrationDisplay!.Snapshot().ToList(),
+                    HeaderEnd = RecordClock.Now + ctx.TimeOffset };
+                if (run.PictureCalibration.Observations.Count < 12) throw new IOException("Calibration overlay produced too few frames.");
+                calibrationDisplay.HideMarker();
+                for (int i = 0; calibrationDisplay.CleanFrameTime == null; i++) {
+                    if (i >= 100 || stopRequested) throw new IOException("Calibration could not observe a clean game frame.");
+                    await Task.Delay(50, shutdown.Token);
+                }
+                run.PictureCalibration.HeaderEnd = calibrationDisplay.CleanFrameTime!.Value + ctx.TimeOffset;
+            }
             ctx.LastClockSample = RecordClock.Now;
             run.RawFiles = IntervalSources.FindRawFiles(run);
             Save(ctx);
@@ -246,12 +272,14 @@ public sealed class RecorderService : IAsyncDisposable
             var captured = ctx;
             obs.Disconnected += ex => Post(() => FaultAsync(captured, ex.Message));
             SetState(true, "recording");
+            calibrationDisplay?.End();
             if (map != null) {
                 await HandleGameAsync(new GameEvent(GameEventKind.MapStart, map with { Partial = true, RecordingStartedMidMap = true }, Math.Max(timestamp, RecordClock.Now)));
                 Notify("partial");
             }
             if (announce) Notify("started");
         } catch {
+            calibrationDisplay?.End();
             armed = false;
             if (ctx != null) {
                 ctx.Run.HadError = true;
@@ -287,7 +315,14 @@ public sealed class RecorderService : IAsyncDisposable
         if (ctx.Ledger.Current == null && evt.Kind == GameEventKind.Respawn) {
             evt = evt with { Kind = GameEventKind.MapStart, Map = evt.Map with { Partial = true, RecordingStartedMidMap = true } };
         }
-        var rawTime = evt.Timestamp + ctx.TimeOffset + ctx.Config.CaptureOffsetMs / 1000.0;
+        var rawTime = evt.Timestamp + ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0;
+        if (evt.LastAliveTime is { } alive)
+            evt = evt with { LastAliveTime = Math.Max(0, alive + ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0) };
+        if (ctx.Run.PictureCalibration is { } calibration && rawTime < calibration.HeaderEnd) {
+            if (evt.Kind is not (GameEventKind.MapStart or GameEventKind.Respawn)) return;
+            rawTime = calibration.HeaderEnd;
+            evt = evt with { Map = evt.Map with { Partial = true, RecordingStartedMidMap = true } };
+        }
         var time = Math.Max(0, rawTime);
         if (evt.Kind == GameEventKind.MapStart) ctx.RoomCheckpoints.Push(evt);
         if (evt.Kind != GameEventKind.MapStart && ctx.Ledger.Current is { } existing && (existing.Completed || existing.Exited)) return;
@@ -321,7 +356,7 @@ public sealed class RecorderService : IAsyncDisposable
         }
         if (evt.Kind == GameEventKind.MapStart && evt.Map.Resuming) {
             try {
-                if (await ContinuationStore.ImportAsync(ctx.Run, map, evt.Map, shutdown.Token, position: PositionJoinResolver.RespawnTarget(evt.Map, evt.Position))) Notify(evt.Map.DebugResumeFrom != null ? "debug_resumed" : "resumed", map.PrefixClips.Sum(c => c.RequestedEnd - c.Start));
+                if (await ContinuationStore.ImportAsync(ctx.Run, map, evt.Map, shutdown.Token, recoveryConfig: ctx.Config, position: PositionJoinResolver.RespawnTarget(evt.Map, evt.Position))) Notify(evt.Map.DebugResumeFrom != null ? "debug_resumed" : "resumed", map.PrefixClips.Sum(c => c.RequestedEnd - c.Start));
                 else { map.Partial = true; Notify("resume_missing", error: true); }
             } catch (Exception ex) {
                 map.Partial = true;
@@ -363,13 +398,16 @@ public sealed class RecorderService : IAsyncDisposable
         try {
             foreach (var pending in ctx.RoomCheckpoints.Flush()) await HandleGameAsync(pending);
             lock (ctx.Gate) {
-                var time = Math.Max(0, RecordClock.Now + ctx.TimeOffset + ctx.Config.CaptureOffsetMs / 1000.0);
+                var time = Math.Max(0, RecordClock.Now + ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0);
                 ctx.Ledger.CloseAllExclusions(time);
                 ctx.Ledger.FlushPending(time);
             }
             // Positive capture compensation needs corresponding video frames
             // to arrive before OBS is closed; those extra frames are not kept.
-            if (ctx.Config.CaptureOffsetMs > 0) await Task.Delay(ctx.Config.CaptureOffsetMs);
+            // Picture calibration is not available until the file closes. Leave
+            // a bounded tail so delayed frames cannot be lost at a manual end.
+            int tailWait = ctx.Run.PictureCalibration != null ? 2000 : Math.Max(0, ctx.Config.EffectiveCaptureOffsetMs);
+            if (tailWait > 0) await Task.Delay(tailWait);
             var state = await ctx.Obs.RequestAsync("GetRecordStatus");
             double? stoppedAt = null;
             double stopRoundTrip = 0;
@@ -389,6 +427,19 @@ public sealed class RecorderService : IAsyncDisposable
             lock (ctx.Gate) {
                 ctx.Run.RecordingStopped = true;
                 ctx.Run.RawFiles = IntervalSources.FindRawFiles(ctx.Run);
+                Save(ctx);
+            }
+            if (ctx.Run.PictureCalibration != null) {
+                Notify("calibration_check");
+                try {
+                    await PictureClockCalibration.ApplyAsync(ctx.Run, ctx.Config, shutdown.Token);
+                    Notify("calibrated", detail: $"{ctx.Run.PictureCalibration.CorrectionSeconds * 1000:F1} ms; uncertainty {ctx.Run.PictureCalibration.UncertaintySeconds * 1000:F1} ms");
+                } catch (InvalidDataException ex) {
+                    ctx.Run.HadError = true;
+                    Notify("error", detail: ex.Message, error: true);
+                    // Persist a failed job so Retry remains available. Binding
+                    // and continuations refuse uncalibrated source intervals.
+                }
                 Save(ctx);
             }
             // A very short output has no reliable tail. External stop/pause,
@@ -468,7 +519,11 @@ public sealed class RecorderService : IAsyncDisposable
                                 if (ctx.Config.SyncObsClock && after - ctx.LastClockSample >= 10) {
                                     ctx.Run.ClockSamples.Add(new((before + after) / 2, state.GetProperty("outputDuration").GetDouble() / 1000, after - before));
                                     if (ctx.Run.ClockSamples.Count > 120) ctx.Run.ClockSamples.RemoveAt(0);
-                                    ctx.TimeOffset = ObsClock.Adjust(ctx.TimeOffset, ObsClock.EstimateOrDefault(ctx.Run.ClockSamples.TakeLast(8), ctx.TimeOffset));
+                                    // One picture anchor must use one game clock.
+                                    // Keep status samples for diagnostics, without
+                                    // accumulating corrections into its mapping.
+                                    if (ctx.Run.PictureCalibration == null)
+                                        ctx.TimeOffset = ObsClock.Adjust(ctx.TimeOffset, ObsClock.EstimateOrDefault(ctx.Run.ClockSamples.TakeLast(8), ctx.TimeOffset));
                                     ctx.LastClockSample = after;
                                 }
                                 var files = IntervalSources.FindRawFiles(ctx.Run);

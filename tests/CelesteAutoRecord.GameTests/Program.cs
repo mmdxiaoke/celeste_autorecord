@@ -59,7 +59,7 @@ internal static partial class Program
         Console.WriteLine("PASS original localization failures reproduced with installed Everest");
 
         var keys = englishText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line[..line.IndexOf('=')]).ToArray();
-        Check(keys.Length == 85, "Expected menu/status/progress/notification keys are missing.");
+        Check(keys.Length == 89, "Expected menu/status/progress/notification keys are missing.");
         foreach (var language in new[] { english, chinese }) {
             Dialog.Language = language;
             foreach (var key in keys) {
@@ -150,7 +150,7 @@ internal static partial class Program
                 using var source=File.OpenRead(Path.Combine(projectRoot,"mod","tools",name)); source.CopyTo(target);
             }
         }
-        var module=new AutoRecordModule { Metadata=new EverestModuleMetadata { Name="CelesteAutoRecord", Version=new Version(1,1,5), PathArchive=package } };
+        var module=new AutoRecordModule { Metadata=new EverestModuleMetadata { Name="CelesteAutoRecord", Version=new Version(1,1,6), PathArchive=package } };
         var tools=module.PrepareToolsAt(settingsRoot);
         foreach(var name in new[]{"Configure.ps1","Setup.ps1"}) Check(File.Exists(Path.Combine(tools,name)),"Production archive extraction lost "+name);
         foreach(var name in new[]{"ffmpeg.exe","ffprobe.exe"}) {
@@ -166,7 +166,7 @@ internal static partial class Program
             MediaExporter.ProcessAsync(Path.Combine(tools,"runtime","dotnet.exe"),[Path.Combine(tools,"worker","CelesteAutoRecord.Cli.dll"),"--help"],default).GetAwaiter().GetResult();
         }
         var configPath=Path.Combine(settingsRoot,"config with spaces.json");
-        var expected=new RecorderConfig { OutputDirectory=Path.Combine(settingsRoot,"export folder"), ObsPort=4477, ObsPassword="fixture-private-password",
+        var expected=new RecorderConfig { TimingMode = "Manual", OutputDirectory=Path.Combine(settingsRoot,"export folder"), ObsPort=4477, ObsPassword="fixture-private-password",
             FfmpegPath=Path.Combine(tools,"ffmpeg.exe"), FfprobePath=Path.Combine(tools,"ffprobe.exe"), BlackPixelThreshold=0.03, BlackPictureThreshold=0.96, CaptureOffsetMs=650, SyncObsClock=false, TelescopeCameraTolerancePixels=3.5, RemoveTelescopeSegments=false, CompletionBufferMs=1250, SuspendAsDeath=false };
         JsonFiles.Save(configPath,expected);
         var obsPath=Path.Combine(settingsRoot,"obs-fixture.json"); File.WriteAllText(obsPath,"{\"server_enabled\":false}");
@@ -183,7 +183,7 @@ internal static partial class Program
         var defaultsPath=Path.Combine(settingsRoot,"fresh defaults.json");
         RunForm(defaultsPath,"Save");
         var defaults=RecorderConfig.Load(defaultsPath);
-        Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000 && defaults.SuspendAsDeath && defaults.CleanRawAfterExport && defaults.RespawnDelayMs==60 && defaults.IgnoreQuickRoomReturns,"Fresh configuration form disagrees with the new recording defaults.");
+        Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000 && defaults.SuspendAsDeath && defaults.CleanRawAfterExport && defaults.RespawnDelayMs==0 && defaults.DeathGuardMs==0 && defaults.TimingMode=="Automatic" && defaults.IgnoreQuickRoomReturns,"Fresh configuration form disagrees with the new recording defaults.");
         foreach(var mode in new[]{"Construct","Save"}) RunForm(configPath,mode);
         var saved=RecorderConfig.Load(configPath);
         Check(saved.OutputDirectory==expected.OutputDirectory && saved.ObsPort==4477 && saved.ObsPassword==expected.ObsPassword &&
@@ -230,6 +230,22 @@ internal static partial class Program
         Check(!gate.Ready(true, 1, 120) && !gate.Ready(true, 1.1, 120) && gate.Ready(true, 1.13, 120), "Respawn visibility buffer failed.");
         gate.Reset();
         Check(!gate.Ready(true, 2, 0) && gate.Ready(true, 2.02, 0), "Initial start was not deferred until stable updates.");
+        Check(gate.StartTime(0) == 2, "Stable confirmation discarded the first visible frame.");
+        gate.Reset(); gate.Ready(true, 3, 0); gate.Ready(false, 3.01, 0); gate.Ready(true, 4, 0); gate.Ready(true, 4.02, 0);
+        Check(gate.StartTime(0) == 4 && gate.StartTime(100) == 4.1, "Interrupted visibility or explicit buffer was backfilled incorrectly.");
+        var calibration = new CaptureCalibrationDisplay();
+        level.Paused = false; level.Frozen = false; calibration.Begin(); calibration.Update(level);
+        calibration.GameUpdated(10); calibration.MarkerRendered(10.025);
+        Check(calibration.Snapshot().Single() is { GameTime: 10, RenderTime: 10.025 }, "Calibration used a different timestamp phase from gameplay telemetry.");
+        Check(level.Frozen && !level.Paused && calibration.Active, "Calibration did not independently freeze the actual native level.");
+        calibration.End(); calibration.Update(level);
+        Check(!level.Frozen && !level.Paused, "Calibration left its native level frozen or paused.");
+        level.Paused = true; calibration.Begin(); calibration.Update(level); calibration.End(); calibration.Update(null);
+        Check(level.Paused, "Calibration unpaused the player's existing pause menu.");
+        calibration.Begin(); calibration.Update(level); level.Paused = false; calibration.Update(level); calibration.End(); calibration.Update(null);
+        Check(!level.Frozen && !level.Paused, "Closing the pause menu during calibration left an orphaned pause.");
+        level.Frozen = true; calibration.Begin(); calibration.Update(level); calibration.End(); calibration.Update(null);
+        Check(level.Frozen, "Calibration removed a pre-existing game freeze.");
         Check(typeof(AutoRecordSettings).GetProperty("ManualSave") == null && typeof(AutoRecordSettings).GetProperty("ToggleRecording") == null, "Old hotkeys still exposed.");
         var binding = typeof(AutoRecordSettings).GetProperty("RecordingCombination")!.CustomAttributes.Single(a => a.AttributeType.Name == "DefaultButtonBindingAttribute");
         var defaults = binding.ConstructorArguments.SelectMany(a => a.Value is IEnumerable<CustomAttributeTypedArgument> values ? values : []).Where(a => a.ArgumentType == typeof(Microsoft.Xna.Framework.Input.Keys)).Select(a => (Microsoft.Xna.Framework.Input.Keys)(int)a.Value!).ToArray();
@@ -311,7 +327,7 @@ internal static partial class Program
             Check(settings.UseRespawnPositionJoin, "Native mode selector did not restore mode A.");
             var retentionPath = Path.Combine(evidence, "retention", "config.json");
             Check(modeModule.CreateRetentionOption(retentionPath).Index == 0, "Keep originals did not default off.");
-            JsonFiles.Save(retentionPath, new RecorderConfig { SuspendAsDeath = false, ObsPassword = "fixture-retention-secret", CompletionBufferMs = 1500 });
+            JsonFiles.Save(retentionPath, new RecorderConfig { TimingMode = "Manual", SuspendAsDeath = false, ObsPassword = "fixture-retention-secret", CompletionBufferMs = 1500 });
             var retention = modeModule.CreateRetentionOption(retentionPath);
             retention.OnValueChange(true);
             var retained = RecorderConfig.Load(retentionPath);

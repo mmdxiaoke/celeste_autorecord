@@ -1,4 +1,4 @@
-# 蔚蓝自动通关录像 · CelesteAutoRecord 1.1.5
+# 蔚蓝自动通关录像 · CelesteAutoRecord 1.1.6
 
 连接 Everest 与本机 OBS，游玩时记录成功区间，通关后由独立后台程序剪辑成片并清理全屏黑帧。默认 **Ctrl+O：开启 / 关闭待录制**，**Ctrl+P：手动保存判定点**，**Ctrl+F：二次确认后结束本地图录像并剪辑**。正在录制时，Ctrl+O 只提示使用 Ctrl+F，不会停止、丢弃录像或跳过结束缓冲。
 
@@ -7,7 +7,7 @@
 ## 给玩家的安装步骤
 
 1. 安装支持 .NET 8 的 Everest（1.5901.0 或更新），准备 OBS Studio 及游戏画面、声音，确认 OBS 预览正常。
-2. 将 **CelesteAutoRecord-1.1.5.zip 整包**放进游戏的 `Mods` 文件夹，同时移走旧版 AutoRecord 安装包，避免加载两份。无需解压、编译或安装 Python / .NET。完整包自带 Windows x64 视频工具及独立运行环境。
+2. 将 **CelesteAutoRecord-1.1.6.zip 整包**放进游戏的 `Mods` 文件夹，同时移走旧版 AutoRecord 安装包，避免加载两份。无需解压、编译或安装 Python / .NET。完整包自带 Windows x64 视频工具及独立运行环境。
 3. 在菜单或协作大厅按 **Ctrl+O** 开启待录制。模组自动读取本机 OBS 端口和密码，默认保存到当前用户的“视频/CelesteAutoRecord”；此时不启动 OBS 录制，也不创建录像项目。
 4. 若需要首次设置，会弹出设置窗口：选择输出文件夹；完全退出 OBS 后点击“启用 OBS 连接并自动填入”，保存，再打开 OBS、回游戏按 Ctrl+O。也可从“模组设置 → 自动通关录像 → 配置 OBS 与输出文件夹”打开。
 5. 提示“已开启待录制”后进入普通地图，实际开始时提示“已开始录制”。通关视频生成后，游戏提示成功及总时长。
@@ -21,15 +21,15 @@
 
 两种模式都将同一条命的连续判定合并为一个区间，保持现有的重生点、正式收集物和 Ctrl+P 判定规则。
 
-1.1.5 新增 **“忽略1.5秒内快速往返的存档点更新”**，默认开启，下次录制生效。进入 B 后不超过1.5秒就返回刚才的 A，会忽略这次短暂往返的存档点更新；途中死亡或正式收集会立即确认原时间的更新并打断观察。Ctrl+P、保存退出和通关也会确认正在等待的判定。该机制只过滤存档点，不直接删除一整段往返；同一条命之后成功时，中间路线仍可能进入成片。
+1.1.6 新增 **“忽略1.5秒内快速往返的存档点更新”**，默认开启，下次录制生效。进入 B 后不超过1.5秒就返回刚才的 A，会忽略这次短暂往返的存档点更新；途中死亡或正式收集会立即确认原时间的更新并打断观察。Ctrl+P、保存退出和通关也会确认正在等待的判定。该机制只过滤存档点，不直接删除一整段往返；同一条命之后成功时，中间路线仍可能进入成片。
 
-默认复活后额外等待改为 **60毫秒**。旧配置中未标记版本的120毫秒默认值会迁移，其他自定义值保留。无成功片段的失败历史会汇总为计数；静止时不再积累相同位置，死亡时移交候选列表，清单流式写入，降低长时间录制的内存压力。
+默认复活后缓冲和死亡前固定保护均改为 **0毫秒**；仍需通过存活、可见、转场与连续两次更新检查。确认后回填首次可见时刻，避免等待确认吃掉起步动作。旧60/120毫秒、死亡50毫秒默认值迁移为0，其他自定义缓冲保留。无成功片段的失败历史会汇总为计数；静止时不再积累相同位置，死亡时移交候选列表，清单流式写入，降低长时间录制的内存压力。
 
-新录像增加原片停止后的尾时钟校正，并保留成功终点所在的视频帧。OBS实时录制时长按已输出帧数计算，编码缓冲可能让它落后；正常由模组停止、实时录制至少1秒且停止请求往返及停止事件响应均不超过100毫秒时，结合OBS停止事件与封闭原片的解码时间尾校对不超过750毫秒的偏移，区分B帧重排尾部和编码延迟。区间、位置接点和排除段统一校正，再发布续录索引；不会移动早期录像的时间或重复校正旧项目。诊断保存为 `session.json` 中的 `ClockTailStatus` / `ClockTailCorrectionSeconds`。外部停止、缺解码时间或不可靠测量会跳过；来源滤镜和捕获链路的额外延迟仍需用“画面偏移”校准，不能保证所有机器自动达到逐帧一致。
+新录像默认启用**自动画面校准**：每份原片开头显示约2秒的画面编号，关卡临时暂停，恢复后才开始有效游玩区间。封闭原片后直接读取编号对应的视频帧时间，统一校正本次的区间、位置候选和排除段。校准画面不会进入成片，保存退出及F6续录的每份原片都独立测量，不套用其他电脑的补偿。请让OBS完整捕获游戏及HUD；过度裁剪、镜像/旋转、非等比拉伸、严重丢帧或遮挡可能导致校准失败。失败明确报错、保留素材，可重试处理；不会猜测偏移后生成缺画面的成片。诊断保存在 session.json 的 PictureCalibration 中。
 
-**1.1.5 (English):** Quick room returns within 1.5s ignore the visit's checkpoint updates by default. Death or confirmed collection interrupts the guard; accepted events retain their original timestamps. This filters judgments, not whole backtracking footage. Mode B waits until the player is within 50 game pixels of the saved respawn point in the same room, then keeps one second. If never reached before death, use update+2 seconds, bounded by death without removing confirmed progress. Collectibles/manual points retain their post-roll. Respawn buffering defaults to 60ms. History, stationary telemetry, collection scans and journal writes allocate less memory. New normal recordings use bounded closed-media DTS tail calibration to reduce encoder-buffer clock bias; capture latency can still require the existing manual timing offset. Earlier projects retain their recorded intervals.
+**1.1.6 (English):** Automatic picture calibration is now the default. Each raw recording starts with about two seconds of checksummed frame markers while the level is temporarily paused. The markers map game timestamps directly to actual recorded video PTS; the calibration header is excluded from the final video. Every continuation records its own anchor. Automatic mode ignores old manual offsets and does not stack the previous tail correction. Missing/unstable markers fail explicitly and retain raw footage. Capture the whole game including its HUD, with uniform scaling. Respawn/death fixed buffers default to zero; stable visibility confirmation backfills the first visible timestamp. Custom overrides remain available. Timing precision is limited by recorded frame rate and capture jitter; real OBS playback still needs checking on your setup.
 
-“录制时隐藏全部信息”默认关闭。开启后，只要 OBS 正在由模组录制，就隐藏本模组的全部状态、通知、后台剪辑进度、警告以及 Ctrl+F 二次确认提示；Ctrl+F 仍需连续两次按下。隐藏期间的提示不会在结束后集中弹出。停止录制后恢复正常显示，后台日志继续保留以便排查问题。此选项只控制 AutoRecord 的界面，不会隐藏其他模组的聊天或游戏本身的界面。
+“录制时隐藏全部信息”默认关闭。开启后，实际游玩录制期间隐藏本模组的全部状态、通知、后台剪辑进度、警告以及 Ctrl+F 二次确认提示；Ctrl+F 仍需连续两次按下。隐藏期间的提示不会在结束后集中弹出。停止录制后恢复正常显示，后台日志继续保留以便排查问题。开头的短校准标记始终显示且不会进入成片。此选项只控制 AutoRecord 的界面，不会隐藏其他模组的聊天或游戏本身的界面。
 
 1.1.4 options (English): **Keep original recordings** defaults off and shares the existing verified-cleanup preference; changes apply to the next capture. **F6 / Save and Quit count as death** defaults on in the advanced configuration: only confirmed success survives, Mode A resolves the endpoint against the resumed saved respawn point, and Mode B uses its death-bounded post-roll. Disable it to restore live-tail continuation. **Hide all AutoRecord information while recording** defaults off; enabling it also hides warnings, export progress and finish confirmations during capture. Ctrl+F still requires two presses. Display resumes when capture stops, without replaying hidden notices.
 
@@ -39,7 +39,7 @@
 
 匹配使用玩家在地图中的坐标，并核对复活所在房间；同样接近时优先较早时刻。保留死亡前保护距离。没有有效同房间位置记录时保留判定点的已确认区间，并提示未匹配到接点。游戏运行时的位置采样暂存在内存，死亡时将待匹配记录写入清单；死亡后保存退出，也能在下次稳定进入时完成匹配。
 
-时间同步默认启用多次 OBS 时钟取样，并在录制期间缓慢校对漂移，避免单次通信延迟影响时间基准。**OBS 时钟与实际游戏画面采集延迟是两个问题**：在“配置 OBS 与输出文件夹 → 高级设置 → 采集延迟补偿”中按本机原片调整，正数将剪辑时间向后移动，默认 0 毫秒，不向其他机器套用固定补偿。正补偿会在停止 OBS 前等待相应帧抵达。时间取样与本次补偿保存在清单中；目前仍需实际录像检查接点，未实现自动识别画面并测出延迟。
+“配置 OBS 与输出文件夹 → 高级设置”默认勾选“自动画面校准”。自动模式不使用旧手动补偿，也不叠加旧尾时钟修正；需要手动方式时取消勾选，再填写仅供本机使用的毫秒补偿。旧手动数值会保留供参考，但不会在自动模式生效。每份新原片都会重测，换电脑或更改OBS设置后不必套用历史数值。录制过程中更改采集源/延迟滤镜需结束后重新录制。停止OBS前额外等待最多2秒让延迟帧抵达，成片仍按原定结束点裁剪。
 
 **模式A、模式B均默认在成片验证成功后清理原片。** 在游戏内“模组设置 → 自动通关录像”开启“保留原始录像”后，不再自动删除原片；默认关闭，下次录制生效。它与配置窗口中的“成片验证成功后清理可安全删除的原始录像”共用同一设置，旧的保留选择也会显示在菜单中。手动“清理已有成片的素材”会按验证结果逐项清理，未完成或不可靠的项目保留。未通关、处理中、导出失败或仍被未完成路线引用的原片会保留。模式A的已确认区间、搜索范围、选中时间及匹配距离保存在 `session.json` 的 `PositionJoin` 中。
 
@@ -82,7 +82,7 @@ Ctrl+P 的效果等同于到达存档点：立即确认从本条命的起点到�
 
 普通显示模式每次自动判定显示“区间保存成功”与当前区间时长；极简模式隐藏这些自动提示。Ctrl+P 的提醒、手动保存成功时长和必要警告在极简模式中仍会显示，即使“显示录像提示”已关闭。这表示时间清单已保存，视频文件在通关或确认手动结束时生成。普通地图未开启录制时有提示，默认排除的大厅不提示。旧 F9 独立片段导出功能仍已删除；Ctrl+P 只增加判定点。
 
-复活后默认额外等待 **60 毫秒**，死亡前默认保留 **50 毫秒**的保护距离。高级设置可调整“复活后缓冲”“死亡前保护”和“画面偏移”。画面偏移正数将裁剪时间向后移动，负数向前移动。首次使用建议录一次“换房 → 收集 → 死亡 → 复活 → 通关”来检查本机捕获延迟。
+复活后缓冲和死亡前固定保护默认均为 **0毫秒**。自动模式仍检查角色存活、可见、复活动画与黑屏结束，并等待两次更新确认；起点回填到首次符合条件的时刻。死亡端优先参考最后一次存活画面更新，黑帧检测继续负责清理残余近黑转场。高级设置可保留自定义缓冲；首次使用仍建议录制“换房 → 收集 → 死亡 → 复活 → 通关”检查实际接点，30 FPS素材的单帧分辨率约33毫秒，60 FPS约17毫秒，自动测量不能消除所有捕获抖动。
 
 支持标准草莓、钥匙、磁带、心和山顶宝石的正式收集状态；草莓仅跟在身后时不算。自定义收集物可调用 `AutoRecordModule.Instance.MarkCollectible("模组名:稳定唯一编号")`。
 
@@ -142,11 +142,11 @@ F6 续接只放宽这一次传送的重生位置检查，仍核对原路线、�
 
 ## 分享与其他机器
 
-发给其他 Windows x64 玩家 **dist/CelesteAutoRecord-1.1.5.zip** 即可，安装说明已包含在包内。不要附上自己的 `Saves`、配置或录像目录。包内不包含游戏 DLL、个人密码、开发机器的输出路径或游戏存档。
+发给其他 Windows x64 玩家 **dist/CelesteAutoRecord-1.1.6.zip** 即可，安装说明已包含在包内。不要附上自己的 `Saves`、配置或录像目录。包内不包含游戏 DLL、个人密码、开发机器的输出路径或游戏存档。
 
 输出目录依据当前用户生成，工具解压到 Everest 设置目录的版本缓存；换机器后失效的工具绝对路径会优先修复为随包工具。常规安装的 OBS 连接可自动读取；运行中的便携 OBS 也会尝试识别，特殊位置可手填端口和密码。首次配置按钮只在 OBS 完全退出时修改其连接设置，保留原有字段和备份，使用密码认证。
 
-1.1.5 的自动后台处理和配置窗口针对 **Windows x64**。其他系统当前不支持自动启动后台任务；`-no-media.zip` 仅用于自行提供 FFmpeg 的 Windows 用户，不是跨平台包。
+1.1.6 的自动后台处理和配置窗口针对 **Windows x64**。其他系统当前不支持自动启动后台任务；`-no-media.zip` 仅用于自行提供 FFmpeg 的 Windows 用户，不是跨平台包。
 
 ## 开发
 

@@ -43,7 +43,7 @@ internal static partial class Program
     {
         var run = ContinuedRun(); var map = new MapRecording { Completed = true, Name = "Retry checkpoints" }; run.Maps.Add(map);
         for (int i = 0; i < 65; i++) map.Attempts.Add(new Attempt { Clip = new SavedClip { SourceRunId = run.Id, Start = 0, RequestedEnd = 0.1, Revision = 1 } });
-        var settings = new RecorderConfig { FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath };
+        var settings = new RecorderConfig { TimingMode = "Manual", FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath };
         var root = Path.Combine(run.Directory, "merge", map.Id, "checkpoints");
         var output = Path.Combine(run.Directory, "retry.mkv");
         File.WriteAllText(output, "prior output must survive a failed retry");

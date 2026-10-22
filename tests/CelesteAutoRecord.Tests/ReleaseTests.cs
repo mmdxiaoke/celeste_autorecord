@@ -8,7 +8,7 @@ internal static partial class Program
         Check(defaults.UseRespawnPositionJoin && defaults.CleanRawAfterExport && defaults.RemoveTelescopeSegments && defaults.PostRollSeconds == 1,
             "Release defaults are not mode A, verified raw cleanup, telescope editing and one-second mode B extension.");
         foreach (var (modeA, retain) in new[] { (false, false), (true, true) }) {
-            var options = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, $"release-{modeA}-{retain}"),
+            var options = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, $"release-{modeA}-{retain}"),
                 FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath,
                 UseRespawnPositionJoin = modeA, CleanRawAfterExport = !retain, RemoveTelescopeSegments = false };
             var fake = new FakeObs { Source = fixture };

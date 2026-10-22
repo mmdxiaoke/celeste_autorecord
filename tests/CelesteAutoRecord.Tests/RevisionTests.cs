@@ -169,7 +169,7 @@ internal static partial class Program
     {
         var directory=Path.Combine(testRoot,"portable"); Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory,"ffmpeg.exe"),""); File.WriteAllText(Path.Combine(directory,"ffprobe.exe"),"");
-        var path=Path.Combine(directory,"settings.json"); JsonFiles.Save(path,new RecorderConfig { FfmpegPath=@"Z:\old-machine\ffmpeg.exe", FfprobePath=@"Z:\old-machine\ffprobe.exe" });
+        var path=Path.Combine(directory,"settings.json"); JsonFiles.Save(path,new RecorderConfig { TimingMode = "Manual", FfmpegPath=@"Z:\old-machine\ffmpeg.exe", FfprobePath=@"Z:\old-machine\ffprobe.exe" });
         var migrated=RecorderConfig.Load(path,directory);
         Check(migrated.FfmpegPath==Path.Combine(directory,"ffmpeg.exe") && Path.IsPathFullyQualified(migrated.OutputDirectory),"Machine-specific tool paths were not repaired.");
         var obs=Path.Combine(directory,"obs.json"); File.WriteAllText(obs,"{\"server_enabled\":true,\"server_port\":4466,\"auth_required\":true,\"server_password\":\"fixture-password\"}");

@@ -56,6 +56,10 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                 CloseExclusion(time);
                 return null;
             case GameEventKind.Death:
+                // Event ordering uses the death time; visual trimming uses the
+                // last confirmed live update when the adapter supplied one.
+                if (evt.LastAliveTime is { } aliveTime && aliveTime <= time && time - aliveTime <= .1)
+                    time = Math.Max(attempt?.ConfirmedEnd ?? attempt?.Start ?? 0, aliveTime);
                 CloseExclusion(time);
                 if (attempt?.Clip is { } dying) dying.DeathLimit = time;
                 if (useRespawnPositionJoin) {

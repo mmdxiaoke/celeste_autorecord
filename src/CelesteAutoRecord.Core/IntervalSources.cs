@@ -42,6 +42,7 @@ public static class IntervalSources
 
     public static async Task BindAsync(RunManifest run, MediaExporter media, CancellationToken token)
     {
+        if (run.PictureCalibration is { State: not "applied" }) throw new InvalidDataException("Picture calibration has not succeeded. Raw sources retained.");
         if (!run.RecordingStopped) throw new InvalidOperationException("Cannot bind a live recording.");
         var indexed = new List<(string File, double Start, double End, double Frame)>();
         double cursor = 0;

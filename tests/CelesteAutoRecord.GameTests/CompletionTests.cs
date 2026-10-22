@@ -63,7 +63,7 @@ internal static partial class Program
             var level = (Level)NativeScene(typeof(Level)); level.Session = session;
             var player = (Player)RuntimeHelpers.GetUninitializedObject(typeof(Player)); player.Visible = true;
             level.Tracker.Entities[typeof(Player)] = [player];
-            var options = new RecorderConfig { OutputDirectory = Path.Combine(evidence, scenario), FfmpegPath = Path.Combine(tools, "ffmpeg.exe"),
+            var options = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(evidence, scenario), FfmpegPath = Path.Combine(tools, "ffmpeg.exe"),
                 FfprobePath = Path.Combine(tools, "ffprobe.exe"), CompletionBufferMs = scenario.StartsWith("picture-") ? 40 : 5000,
                 UseRespawnPositionJoin = scenario != "picture-B", PostRollSeconds = 3 };
             var obs = new NativeFixtureObs(); var jobs = new ConcurrentQueue<string>(); var notices = new ConcurrentQueue<Notice>();

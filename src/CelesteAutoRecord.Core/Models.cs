@@ -15,7 +15,8 @@ public enum CaptureLocation { OutsideMap, GameplayMap, LobbyMap }
 public enum GameEventKind { MapStart, Checkpoint, Death, Respawn, Complete, MapExit, Collectible, Advance, Suspend, FinishRecording, DebugSuspend, RoomChange, ManualCheckpoint, PositionSample, TelescopeStart, TelescopeEnd, CompletionPending, JudgmentsPause, JudgmentsResume }
 public sealed record PlayerPosition(double X, double Y, string? Room);
 public sealed record PositionSample(double Time, PlayerPosition Position);
-public sealed record GameEvent(GameEventKind Kind, MapInfo Map, double Timestamp, string? CollectibleId = null, PlayerPosition? Position = null);
+public sealed record GameEvent(GameEventKind Kind, MapInfo Map, double Timestamp, string? CollectibleId = null, PlayerPosition? Position = null,
+    double? LastAliveTime = null);
 public sealed record Notice(string Key, double Seconds = 0, string Detail = "", bool Error = false);
 public sealed record RecorderStatus(bool Armed, bool Recording, string State, int PendingJobs = 0, ProcessingView? Processing = null);
 
@@ -28,15 +29,21 @@ public sealed class RecorderConfig
     public static string DefaultOutputDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos) is { Length: > 0 } videos ? videos : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Videos"), "CelesteAutoRecord");
     public string FfmpegPath { get; set; } = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
     public string FfprobePath { get; set; } = OperatingSystem.IsWindows() ? "ffprobe.exe" : "ffprobe";
+    // Automatic measures markers in this recording. The legacy offset is used
+    // only after explicitly selecting Manual; never add it to a measurement.
+    public string TimingMode { get; set; } = "Automatic";
+    public int TimingProfileVersion { get; set; } = 2;
     public int CaptureOffsetMs { get; set; } = 0;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int EffectiveCaptureOffsetMs => TimingMode == "Manual" ? CaptureOffsetMs : 0;
     public bool SyncObsClock { get; set; } = true;
     public int Crf { get; set; } = 18;
     public double PostRollSeconds { get; set; } = 1;
     public bool UseRespawnPositionJoin { get; set; } = true;
-    public int RespawnDelayMs { get; set; } = 60;
-    public int RespawnTimingProfileVersion { get; set; } = 1;
+    public int RespawnDelayMs { get; set; }
+    public int RespawnTimingProfileVersion { get; set; } = 2;
     public bool IgnoreQuickRoomReturns { get; set; } = true;
-    public int DeathGuardMs { get; set; } = 50;
+    public int DeathGuardMs { get; set; }
     public int CompletionBufferMs { get; set; } = 5000;
     public double TelescopeCameraTolerancePixels { get; set; } = 2;
     public bool RemoveTelescopeSegments { get; set; } = true;
@@ -54,8 +61,12 @@ public sealed class RecorderConfig
         var result = File.Exists(path) ? JsonSerializer.Deserialize<RecorderConfig>(File.ReadAllText(path), JsonFiles.Options)! : new RecorderConfig();
         if (File.Exists(path)) {
             using var saved = JsonDocument.Parse(File.ReadAllText(path));
-            if (!saved.RootElement.TryGetProperty(nameof(RespawnTimingProfileVersion), out _) && result.RespawnDelayMs == 120)
-                result.RespawnDelayMs = 60;
+            if (!saved.RootElement.TryGetProperty(nameof(TimingProfileVersion), out _)) {
+                result.TimingMode = "Automatic";
+                // Preserve custom overrides. Only retire the previous defaults.
+                if (result.RespawnDelayMs is 60 or 120) result.RespawnDelayMs = 0;
+                if (result.DeathGuardMs == 50) result.DeathGuardMs = 0;
+            }
             if (!saved.RootElement.TryGetProperty(nameof(BlackDetectionProfileVersion), out _) &&
                 result.BlackPixelThreshold == 0.02 && result.BlackPictureThreshold == 0.995) {
                 result.BlackPixelThreshold = 0.05; result.BlackPictureThreshold = 0.975;
@@ -77,6 +88,7 @@ public sealed class RecorderConfig
     }
     public void Validate()
     {
+        if (TimingMode is not ("Automatic" or "Manual")) throw new ArgumentException("Choose Automatic or Manual timing.");
         if (ObsHost is not ("127.0.0.1" or "localhost" or "::1")) throw new ArgumentException("OBS must run on this computer (127.0.0.1).");
         if (ObsPort is < 1 or > 65535) throw new ArgumentException("Invalid OBS port.");
         if (string.IsNullOrWhiteSpace(OutputDirectory) || !Path.IsPathFullyQualified(OutputDirectory)) throw new ArgumentException("Choose an absolute output directory.");
@@ -110,6 +122,7 @@ public sealed class RunManifest
     public List<ExcludedInterval> ExcludedIntervals { get; set; } = [];
     public List<ObsClockSample> ClockSamples { get; set; } = [];
     public int CaptureOffsetMs { get; set; }
+    public PictureCalibration? PictureCalibration { get; set; }
     public double? ClockTailCorrectionSeconds { get; set; }
     public string ClockTailStatus { get; set; } = "legacy";
     public int SuppressedRoomCheckpoints { get; set; }

@@ -83,3 +83,7 @@ AUTORECORD_NOTICE_CONFIGURED= OBS connection and bundled tools configured automa
 AUTORECORD_NOTICE_CLEANUP_DEFERRED= Video is saved; some raw files could not be cleaned and are retained.
 AUTORECORD_NOTICE_JOIN_MATCHED= Cut endpoint matched to visible respawn position. Saved interval: %VALUE%
 AUTORECORD_NOTICE_JOIN_FALLBACK= No usable same-room position sample. The confirmed successful interval is retained.
+AUTORECORD_CALIBRATING= Measuring OBS picture timing. The map is temporarily paused.
+AUTORECORD_NOTICE_CALIBRATING= Sampling picture timing; please wait. Calibration frames are excluded from the final video.
+AUTORECORD_NOTICE_CALIBRATION_CHECK= Checking picture timing in the recorded frames…
+AUTORECORD_NOTICE_CALIBRATED= Picture timing verified for this recording.

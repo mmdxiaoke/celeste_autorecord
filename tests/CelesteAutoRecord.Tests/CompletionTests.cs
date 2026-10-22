@@ -7,7 +7,7 @@ internal static partial class Program
         Check(new RecorderConfig().CompletionBufferMs == 5000, "Completion buffer default is not five seconds.");
         foreach (var invalid in new[] { -1, 5001 }) {
             var rejected = false;
-            try { new RecorderConfig { CompletionBufferMs = invalid }.Validate(); } catch (ArgumentException) { rejected = true; }
+            try { new RecorderConfig { TimingMode = "Manual", CompletionBufferMs = invalid }.Validate(); } catch (ArgumentException) { rejected = true; }
             Check(rejected, "Invalid completion buffer was accepted.");
         }
         foreach (var modeA in new[] { true, false }) {
@@ -34,7 +34,7 @@ internal static partial class Program
             Check((await Pixels(output, "completion-" + modeA)).Length / 12 == 180 && (await media.ProbeAsync(output, default)).AudioTracks == 2,
                 "Completion tail lost frames or audio.");
         }
-        var local = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "completion-service"), FfmpegPath = config.FfmpegPath,
+        var local = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "completion-service"), FfmpegPath = config.FfmpegPath,
             FfprobePath = config.FfprobePath, CleanRawAfterExport = false };
         var fake = new FakeObs { Source = fixture };
         await using var service = new RecorderService(() => local, () => fake, LaunchTestJob);

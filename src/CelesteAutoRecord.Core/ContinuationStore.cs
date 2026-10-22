@@ -15,12 +15,12 @@ public static class ContinuationStore
         if (map.RouteId != null)
             JsonFiles.Save(PointerPath(run.OutputDirectory, map.RouteId), new Pointer(run.Id, map.Id));
     }
-    public static Task<bool> ImportAsync(RunManifest targetRun, MapRecording target, MapInfo entry, CancellationToken token, RecorderConfig? recoveryConfig = null, PlayerPosition? position = null)
+    public static async Task<bool> ImportAsync(RunManifest targetRun, MapRecording target, MapInfo entry, CancellationToken token, RecorderConfig? recoveryConfig = null, PlayerPosition? position = null)
     {
         token.ThrowIfCancellationRequested();
-        if (!entry.Resuming || entry.RouteId == null) return Task.FromResult(false);
+        if (!entry.Resuming || entry.RouteId == null) return false;
         var pointerPath = PointerPath(targetRun.OutputDirectory, entry.RouteId);
-        if (!File.Exists(pointerPath)) return Task.FromResult(false);
+        if (!File.Exists(pointerPath)) return false;
         var pointer = JsonSerializer.Deserialize<Pointer>(File.ReadAllText(pointerPath), JsonFiles.Options)
             ?? throw new InvalidDataException("Empty saved recording route.");
         var manifest = pointer.RunId != null
@@ -38,6 +38,10 @@ public static class ContinuationStore
             (debugResume ? !source.DebugSuspended || source.Key != entry.DebugResumeFrom : source.ResumeSpawn != entry.Spawn))
             throw new InvalidDataException("Saved recording does not match this save slot, map or respawn location.");
         if (!sourceRun.RecordingStopped) throw new InvalidDataException("Earlier OBS recording was not finalized. Stop OBS and recover that session first.");
+        if (sourceRun.PictureCalibration is { State: not "applied" }) {
+            if (recoveryConfig == null) throw new InvalidDataException("Earlier recording needs picture calibration recovery before continuing.");
+            await PictureClockCalibration.ApplyAsync(sourceRun, recoveryConfig, token);
+        }
         var clips = source.SuccessfulClips.ToArray();
         foreach (var clip in clips) {
             if (clip.SourceRunId != null) {
@@ -63,6 +67,6 @@ public static class ContinuationStore
         target.PrefixClips = JsonSerializer.Deserialize<List<SavedClip>>(JsonSerializer.Serialize(clips, JsonFiles.Options), JsonFiles.Options)!;
         target.Collected = new HashSet<string>(source.Collected);
         target.Partial = source.Partial || entry.RecordingStartedMidMap || debugResume && source.ResumeSpawn != entry.Spawn;
-        return Task.FromResult(true);
+        return true;
     }
 }

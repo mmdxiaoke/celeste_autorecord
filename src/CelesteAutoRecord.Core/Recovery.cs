@@ -22,6 +22,7 @@ public static class Recovery
         var media = new MediaExporter(config);
         await media.CheckToolsAsync(token);
         if (run.Schema == 2) {
+            await PictureClockCalibration.ApplyAsync(run, config, token);
             await IntervalSources.BindAsync(run, media, token);
             foreach (var map in run.Maps) {
                 if (map.Completed) {

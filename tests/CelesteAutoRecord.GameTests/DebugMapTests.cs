@@ -56,10 +56,10 @@ internal static partial class Program
         }
         var module = new AutoRecordModule {
             _Settings = new AutoRecordSettings(), _Session = new AutoRecordSession(),
-            Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 5), PathArchive = package }
+            Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 6), PathArchive = package }
         };
         var tools = module.PrepareToolsAt(Path.Combine(evidence, "f6 settings"));
-        var config = new RecorderConfig { OutputDirectory = Path.Combine(evidence, "f6 output"),
+        var config = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(evidence, "f6 output"),
             FfmpegPath = Path.Combine(tools, "ffmpeg.exe"), FfprobePath = Path.Combine(tools, "ffprobe.exe"), UseRespawnPositionJoin = true };
         var obs = new NativeFixtureObs();
         await using var recorder = new RecorderService(() => config, () => obs);
