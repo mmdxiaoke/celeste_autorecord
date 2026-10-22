@@ -57,24 +57,21 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                 return null;
             case GameEventKind.Death:
                 CloseExclusion(time);
+                if (attempt?.Clip is { } dying) dying.DeathLimit = time;
                 if (useRespawnPositionJoin) {
                     if (attempt?.Clip?.PositionJoin is { } join) {
                         join.DeathTime = time;
                         join.SearchEnd = Math.Max(join.JudgmentTime, time - deathGuardSeconds);
                         join.Pending = true; join.Outcome = "awaiting_respawn";
-                        join.Samples = attempt.PendingPositions.Where(p => p.Time >= join.JudgmentTime && p.Time <= join.SearchEnd).ToList();
+                        attempt.PendingPositions.RemoveAll(p => p.Time < join.JudgmentTime || p.Time > join.SearchEnd);
+                        join.Samples = attempt.PendingPositions;
+                        attempt.PendingPositions = [];
                         join.SampleCount = join.Samples.Count;
                     }
                     if (attempt != null) { attempt.Alive = false; attempt.PendingPositions.Clear(); }
                     return null;
                 }
                 var beforeDeath = FlushPending(time - deathGuardSeconds);
-                // A pickup/checkpoint and death can arrive in the same frame.
-                // Clamp even the confirmed baseline; a wipe must never extend it.
-                if (attempt?.Clip is { } deathClip && deathClip.RequestedEnd > time - deathGuardSeconds) {
-                    deathClip.RequestedEnd = Math.Max(deathClip.Start, time - deathGuardSeconds);
-                    if (beforeDeath != null) beforeDeath = beforeDeath with { End = deathClip.RequestedEnd };
-                }
                 if (attempt != null) attempt.Alive = false;
                 return beforeDeath;
             case GameEventKind.Respawn:
@@ -119,7 +116,13 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                 if (attempt == null || !attempt.Alive || (attempt.CheckpointIdentity ?? attempt.LastCheckpoint) == CheckpointIdentity(evt.Map)) break;
                 attempt.LastCheckpoint = evt.Map.Spawn;
                 attempt.CheckpointIdentity = CheckpointIdentity(evt.Map);
-                return Judgment(map, attempt, time, evt.Position);
+                var checkpoint = Judgment(map, attempt, time, evt.Position);
+                if (!useRespawnPositionJoin && (evt.Map.RespawnPosition != null || evt.Map.RespawnPointId != null)) {
+                    attempt.Approach = new() { UpdatedAt = time, Target = PositionJoinResolver.RespawnTarget(evt.Map, null) };
+                    attempt.PendingEnd = null;
+                    ObserveApproach(attempt, time, evt.Position);
+                }
+                return checkpoint;
             case GameEventKind.Collectible:
                 if (attempt == null || !attempt.Alive || string.IsNullOrEmpty(evt.CollectibleId) || !map.Collected.Add(evt.CollectibleId)) break;
                 return Judgment(map, attempt, time, evt.Position);
@@ -129,9 +132,15 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                 if (attempt == null || !attempt.Alive) break;
                 return Judgment(map, attempt, time, evt.Position);
             case GameEventKind.PositionSample:
+                if (!TelescopeActive && !useRespawnPositionJoin && attempt is { Alive: true }) {
+                    ObserveApproach(attempt, time, evt.Position);
+                    if (attempt.PendingEnd is { } due && time >= due) return FlushPending(due);
+                }
                 if (!TelescopeActive && useRespawnPositionJoin && attempt is { Alive: true, Clip.PositionJoin: { } plan } &&
-                    time >= plan.JudgmentTime && PositionJoinResolver.Valid(evt.Position))
-                    attempt.PendingPositions.Add(new(time, evt.Position!));
+                    time >= plan.JudgmentTime && PositionJoinResolver.Valid(evt.Position)) {
+                    if (attempt.PendingPositions.Count == 0 || attempt.PendingPositions[^1].Position != evt.Position)
+                        attempt.PendingPositions.Add(new(time, evt.Position!));
+                }
                 break;
             case GameEventKind.Advance:
                 if (attempt?.PendingEnd is { } end && time >= end) return FlushPending(end);
@@ -176,6 +185,9 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
     private ClipRequest? Judgment(MapRecording map, Attempt attempt, double time, PlayerPosition? position)
     {
         var request = Snapshot(map, attempt, time, false);
+        attempt.ConfirmedEnd = time;
+        attempt.Approach = null;
+        if (request != null) request.Clip.IncludeEndFrame = run.IncludeJudgmentFrames;
         if (useRespawnPositionJoin) {
             attempt.PendingEnd = null;
             if (request != null) {
@@ -195,17 +207,36 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
     {
         var map = Current;
         var attempt = map?.Attempts.LastOrDefault();
-        if (map == null || attempt?.PendingEnd is not { } pending || attempt.Clip == null) return null;
+        if (map == null || attempt?.Clip == null) return null;
+        var pending = attempt.PendingEnd ?? (attempt.Approach is { ReachedAt: null } approach ? approach.UpdatedAt + 2 : (double?)null);
+        if (pending == null) return null;
         attempt.PendingEnd = null;
-        return Snapshot(map, attempt, Math.Max(attempt.Clip.RequestedEnd, Math.Min(pending, limit)), false);
+        attempt.Approach = null;
+        var request = Snapshot(map, attempt, Math.Max(attempt.ConfirmedEnd ?? attempt.Clip.RequestedEnd, Math.Min(pending.Value, limit)), false);
+        if (request != null) request.Clip.IncludeEndFrame = run.IncludeJudgmentFrames;
+        return request;
+    }
+    private static void ObserveApproach(Attempt attempt, double time, PlayerPosition? position)
+    {
+        if (attempt.Approach is not { ReachedAt: null, Target: { } target } approach || !PositionJoinResolver.Valid(position) ||
+            !PositionJoinResolver.Valid(target) || position!.Room != target.Room) return;
+        var dx = position.X - target.X; var dy = position.Y - target.Y;
+        if (dx * dx + dy * dy > 2500) return;
+        approach.ReachedAt = time; attempt.PendingEnd = time + 1;
     }
     private static string CheckpointIdentity(MapInfo map) => map.RespawnPointId ?? map.Spawn;
-    private void StartAttempt(double time, MapInfo map) => Current!.Attempts.Add(new Attempt {
-        Start = time, Spawn = map.Spawn, LastCheckpoint = map.Spawn, CheckpointIdentity = CheckpointIdentity(map) });
+    private void StartAttempt(double time, MapInfo map)
+    {
+        if (Current!.Attempts.LastOrDefault() is { Alive: false, Clip: null }) {
+            Current.Attempts.RemoveAt(Current.Attempts.Count - 1); Current.FailedAttempts++;
+        }
+        Current.Attempts.Add(new Attempt { Start = time, Spawn = map.Spawn, LastCheckpoint = map.Spawn, CheckpointIdentity = CheckpointIdentity(map) });
+    }
     private ClipRequest? Snapshot(MapRecording map, Attempt attempt, double end, bool manual)
     {
         if (end <= attempt.Start + (useRespawnPositionJoin ? 0.000001 : 0.015)) return null;
         var clip = attempt.Clip ??= new SavedClip { Start = attempt.Start, SourceRunId = run.Id, MapSessionId = map.Id };
+        clip.IncludeEndFrame = false;
         clip.RequestedEnd = Math.Max(clip.RequestedEnd, end);
         clip.Revision++;
         return new ClipRequest(map, clip, clip.Start, clip.RequestedEnd, clip.Revision);

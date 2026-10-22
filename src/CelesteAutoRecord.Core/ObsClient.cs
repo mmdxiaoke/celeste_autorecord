@@ -13,13 +13,20 @@ public interface IObsClient : IAsyncDisposable
     Task<JsonElement> RequestAsync(string type, object? data = null, CancellationToken token = default);
 }
 
-public sealed class ObsClient : IObsClient
+public interface IObsStopClock
+{
+    double? StoppingObservedAt { get; }
+}
+
+public sealed class ObsClient : IObsClient, IObsStopClock
 {
     private readonly ClientWebSocket socket = new();
     private readonly SemaphoreSlim sending = new(1, 1);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> pending = new();
     private readonly CancellationTokenSource lifetime = new();
     private Task? reader;
+    private double stoppingObservedAt;
+    public double? StoppingObservedAt => Volatile.Read(ref stoppingObservedAt) is > 0 and var time ? time : null;
     public event Action<Exception>? Disconnected;
     public async Task ConnectAsync(RecorderConfig config, CancellationToken token)
     {
@@ -41,6 +48,7 @@ public sealed class ObsClient : IObsClient
     }
     public async Task<JsonElement> RequestAsync(string type, object? data = null, CancellationToken token = default)
     {
+        if (type == "StartRecord") Volatile.Write(ref stoppingObservedAt, 0);
         var id = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!pending.TryAdd(id, completion)) throw new InvalidOperationException();
@@ -87,6 +95,12 @@ public sealed class ObsClient : IObsClient
                 if (message.GetProperty("op").GetInt32() == 7) {
                     var data = message.GetProperty("d");
                     if (pending.TryGetValue(data.GetProperty("requestId").GetString()!, out var result)) result.TrySetResult(data.Clone());
+                } else if (message.GetProperty("op").GetInt32() == 5) {
+                    var data = message.GetProperty("d");
+                    if (data.TryGetProperty("eventType", out var kind) && kind.GetString() == "RecordStateChanged" &&
+                        data.TryGetProperty("eventData", out var payload) && payload.TryGetProperty("outputState", out var state) &&
+                        state.GetString() == "OBS_WEBSOCKET_OUTPUT_STOPPING")
+                        Volatile.Write(ref stoppingObservedAt, RecordClock.Now);
                 }
             }
         } catch (Exception ex) {

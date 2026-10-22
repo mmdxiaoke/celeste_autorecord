@@ -10,7 +10,7 @@ $settings = [ordered]@{
     ObsHost = '127.0.0.1'; ObsPort = 4455; ObsPassword = ''
     OutputDirectory = (Join-Path $videos 'CelesteAutoRecord')
     FfmpegPath = (Join-Path $MediaDirectory 'ffmpeg.exe'); FfprobePath = (Join-Path $MediaDirectory 'ffprobe.exe')
-    CaptureOffsetMs = 0; SyncObsClock = $true; RespawnDelayMs = 120; DeathGuardMs = 50; PostRollSeconds = 1; CompletionBufferMs = 5000
+    CaptureOffsetMs = 0; SyncObsClock = $true; RespawnDelayMs = 60; RespawnTimingProfileVersion = 1; IgnoreQuickRoomReturns = $true; DeathGuardMs = 50; PostRollSeconds = 1; CompletionBufferMs = 5000
     Crf = 18; CleanRawAfterExport = $true; RemoveBlackFrames = $true; SuspendAsDeath = $true
     BlackDetectionProfileVersion = 2; BlackPixelThreshold = 0.05; BlackPictureThreshold = 0.975
     TelescopeCameraTolerancePixels = 2; RemoveTelescopeSegments = $true
@@ -18,6 +18,7 @@ $settings = [ordered]@{
 if (Test-Path -LiteralPath $ConfigPath) {
     $saved = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($key in @($settings.Keys)) { if ($null -ne $saved.PSObject.Properties[$key]) { $settings[$key] = $saved.$key } }
+    if ($null -eq $saved.PSObject.Properties['RespawnTimingProfileVersion'] -and $settings.RespawnDelayMs -eq 120) { $settings.RespawnDelayMs = 60 }
     if ($null -eq $saved.PSObject.Properties['BlackDetectionProfileVersion'] -and $settings.BlackPixelThreshold -eq 0.02 -and $settings.BlackPictureThreshold -eq 0.995) {
         $settings.BlackPixelThreshold = 0.05; $settings.BlackPictureThreshold = 0.975
     }
@@ -96,7 +97,7 @@ Add-Field $advanced 'FfprobePath' 'FFprobe（已自动配置）' 135
 Add-Field $advanced 'CaptureOffsetMs' '采集延迟补偿（毫秒）' 175
 Add-Field $advanced 'RespawnDelayMs' '复活后缓冲（毫秒）' 215
 Add-Field $advanced 'DeathGuardMs' '死亡前保护（毫秒）' 255
-Add-Field $advanced 'PostRollSeconds' '模式B判定后延长（秒）' 295
+Add-Field $advanced 'PostRollSeconds' '收集/手动判定延长（秒）' 295
 Add-Field $advanced 'BlackPixelThreshold' '近黑亮度阈值（0–0.2）' 335
 Add-Field $advanced 'BlackPictureThreshold' '近黑画面比例（0.9–1）' 375
 Add-Field $advanced 'TelescopeCameraTolerancePixels' '望远镜回位容差（像素）' 415

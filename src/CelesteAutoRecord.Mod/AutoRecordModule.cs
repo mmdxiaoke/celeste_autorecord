@@ -45,6 +45,7 @@ public sealed class AutoRecordModule : EverestModule
     private string? debugResumeFrom;
     private double nextAdvance;
     private double lastGameplayTime;
+    private MapInfo? sampleMap;
     private readonly CollectibleTracker collectibles = new();
     private readonly VisibleStartGate visibleStart = new();
     private string toolsDirectory = "";
@@ -59,6 +60,7 @@ public sealed class AutoRecordModule : EverestModule
             var config = RecorderConfig.Load(ConfigPath, toolsDirectory);
             config.RecordMenusAndLobbies = Settings.RecordMenusAndLobbies;
             config.UseRespawnPositionJoin = Settings.UseRespawnPositionJoin;
+            config.IgnoreQuickRoomReturns = Settings.IgnoreQuickRoomReturns;
             return config;
         });
         Recorder.Notification += OnNotice;
@@ -278,6 +280,7 @@ public sealed class AutoRecordModule : EverestModule
         lastGameplayTime = RecordClock.Now;
         spawnPoint = null;
         room = null;
+        sampleMap = null;
         visibleStart.Reset();
         collectibles.Reset(next);
         SetLocation(MapClassifier.Classify(next.MapData), true);
@@ -317,6 +320,10 @@ public sealed class AutoRecordModule : EverestModule
         EnsureSession(level.Session);
         RefreshLocation(level);
         AttachHud(level);
+        // Start the 1.5s visit clock when the room is loaded, including its
+        // transition, rather than waiting for a stable player/spawn update.
+        if (initialized && !died && !completed && Recorder.Status.Recording && level.Session.Level != room)
+            Send(GameEventKind.RoomChange, level);
     }
     private void Spawn(Player player)
     {
@@ -370,6 +377,7 @@ public sealed class AutoRecordModule : EverestModule
         if (player == null || player.Dead) { visibleStart.Reset(); return; }
         if (!initialized || died) StartVisible(level, player);
         if (!initialized || died) return;
+        if (!Recorder.Status.Recording) return;
         var practice = UpdateSpeedrunGuard(level);
         var looking = false;
         if (Recorder.RemovesTelescopeSegments) looking = telescopeUsage.Update(level, player, Recorder.TelescopeCameraTolerancePixels);
@@ -386,7 +394,12 @@ public sealed class AutoRecordModule : EverestModule
             Send(GameEventKind.Advance, level);
             nextAdvance = 0;
         }
-        if (Recorder.UsesRespawnPositionJoin && GameplayVisibility.CanStart(level, player)) Send(GameEventKind.PositionSample, level);
+        if (GameplayVisibility.CanStart(level, player)) {
+            sampleMap ??= Info(level);
+            if (sampleMap.Room != level.Session.Level || sampleMap.RespawnPosition?.X != level.Session.RespawnPoint?.X || sampleMap.RespawnPosition?.Y != level.Session.RespawnPoint?.Y)
+                sampleMap = Info(level);
+            Recorder.Submit(new(GameEventKind.PositionSample, sampleMap, RecordClock.Now, Position: new(player.Position.X, player.Position.Y, level.Session.Level)));
+        }
     }
     private void InspectCollectibles(Level level)
     {
@@ -522,7 +535,8 @@ public sealed class AutoRecordModule : EverestModule
     }
     private void Send(GameEventKind kind, Level level)
     {
-        Recorder.Submit(new GameEvent(kind, Info(level), RecordClock.Now, Position: Position(level)));
+        sampleMap = Info(level);
+        Recorder.Submit(new GameEvent(kind, sampleMap, RecordClock.Now, Position: Position(level)));
         if (kind == GameEventKind.Checkpoint) nextAdvance = Recorder.UsesRespawnPositionJoin ? 0 : RecordClock.Now + Recorder.PostRollSeconds + 0.025;
     }
     private static PlayerPosition? Position(Level level)

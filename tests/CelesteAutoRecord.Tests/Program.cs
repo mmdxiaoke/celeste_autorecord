@@ -20,6 +20,10 @@ internal static partial class Program
         var media = args.Length > 0 ? args[0] : Path.Combine("dist", "CelesteAutoRecord", "tools");
         config = new RecorderConfig { OutputDirectory = Path.Combine(testRoot, "output"), FfmpegPath = Path.Combine(media, "ffmpeg.exe"), FfprobePath = Path.Combine(media, "ffprobe.exe"), UseRespawnPositionJoin = false };
         try {
+            await Test("1.5s room returns suppress only checkpoints; death/collection interrupt and timestamps survive buffering", QuickRoomReturns);
+            await Test("mode B uses same-room 50px approach plus 1s, bounded 2s fallback and protected baseline; 60ms migration", ApproachModeB);
+            await Test("failed lives compact, stationary samples deduplicate and death transfers candidates without copying", RecordingPressure);
+            await Test("closed recording tails correct bounded encoder lag once without changing imported source clocks", TailClockCalibration);
             await Test("successful interval replacement and failed tails", Ledger);
             await Test("duplicate spawns, repeated checkpoint and stale-map events", Duplicates);
             await Test("room changes do not keep failed lives; actual respawn changes preserve the whole successful life", RoomJudgments);
@@ -29,6 +33,8 @@ internal static partial class Program
             await Test("ownership checks reject outside files and preserve unrelated data", Ownership);
             await Test("OBS authentication, fragmented/out-of-order replies, errors and disconnect", Protocol);
             await Test("frame-accurate export across source files, two audio tracks, no failed frames", Media);
+            await Test("recording service filters quick returns, flushes on death and keeps the original OBS-mapped timestamp", QuickReturnService);
+            await Test("both modes retain the actual successful video frame at an exact timestamp endpoint", JudgmentFrameProtection);
             await Test("one-second post-roll bounded by death, collection judgment and suspension", Boundaries);
             await Test("manual checkpoints coalesce, bound death/post-roll and retain exact successful footage", ManualCheckpoints);
             await Test("beta death/save/quit continuation persists position candidates and exports exact frames across raw files", PositionJoinMedia);
@@ -160,6 +166,7 @@ internal static partial class Program
             await Send(ws, new { op = 2, d = new { negotiatedRpcVersion = 1 } });
             var first = await Receive(ws);
             var second = await Receive(ws);
+            await Send(ws, new { op = 5, d = new { eventType = "RecordStateChanged", eventData = new { outputState = "OBS_WEBSOCKET_OUTPUT_STOPPING" } } });
             foreach (var request in new[] { second, first }) {
                 var d = request.GetProperty("d");
                 await Send(ws, new { op = 7, d = new { requestId = d.GetProperty("requestId").GetString(), requestStatus = new { result = true, code = 100 }, responseData = new { request = d.GetProperty("requestType").GetString() } } }, true);
@@ -173,6 +180,7 @@ internal static partial class Program
             await using var obs = new ObsClient();
             await obs.ConnectAsync(new RecorderConfig { ObsPort = port, ObsPassword = "test-only" }, default);
             var results = await Task.WhenAll(obs.RequestAsync("GetVersion"), obs.RequestAsync("GetRecordStatus"));
+            Check(obs.StoppingObservedAt is > 0, "OBS stop event did not establish an independent stop clock anchor.");
             Check(results[0].GetProperty("request").GetString() == "GetVersion" && results[1].GetProperty("request").GetString() == "GetRecordStatus", "Concurrent responses mixed up.");
             var rejected = false;
             try { await obs.RequestAsync("SplitRecordFile"); } catch (InvalidOperationException ex) { rejected = ex.Message.Contains("splitting disabled"); }

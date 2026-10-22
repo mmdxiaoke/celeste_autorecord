@@ -59,7 +59,7 @@ internal static partial class Program
         Console.WriteLine("PASS original localization failures reproduced with installed Everest");
 
         var keys = englishText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line[..line.IndexOf('=')]).ToArray();
-        Check(keys.Length == 84, "Expected menu/status/progress/notification keys are missing.");
+        Check(keys.Length == 85, "Expected menu/status/progress/notification keys are missing.");
         foreach (var language in new[] { english, chinese }) {
             Dialog.Language = language;
             foreach (var key in keys) {
@@ -150,7 +150,7 @@ internal static partial class Program
                 using var source=File.OpenRead(Path.Combine(projectRoot,"mod","tools",name)); source.CopyTo(target);
             }
         }
-        var module=new AutoRecordModule { Metadata=new EverestModuleMetadata { Name="CelesteAutoRecord", Version=new Version(1,1,4), PathArchive=package } };
+        var module=new AutoRecordModule { Metadata=new EverestModuleMetadata { Name="CelesteAutoRecord", Version=new Version(1,1,5), PathArchive=package } };
         var tools=module.PrepareToolsAt(settingsRoot);
         foreach(var name in new[]{"Configure.ps1","Setup.ps1"}) Check(File.Exists(Path.Combine(tools,name)),"Production archive extraction lost "+name);
         foreach(var name in new[]{"ffmpeg.exe","ffprobe.exe"}) {
@@ -183,7 +183,7 @@ internal static partial class Program
         var defaultsPath=Path.Combine(settingsRoot,"fresh defaults.json");
         RunForm(defaultsPath,"Save");
         var defaults=RecorderConfig.Load(defaultsPath);
-        Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000 && defaults.SuspendAsDeath && defaults.CleanRawAfterExport,"Fresh configuration form disagrees with the new recording defaults.");
+        Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000 && defaults.SuspendAsDeath && defaults.CleanRawAfterExport && defaults.RespawnDelayMs==60 && defaults.IgnoreQuickRoomReturns,"Fresh configuration form disagrees with the new recording defaults.");
         foreach(var mode in new[]{"Construct","Save"}) RunForm(configPath,mode);
         var saved=RecorderConfig.Load(configPath);
         Check(saved.OutputDirectory==expected.OutputDirectory && saved.ObsPort==4477 && saved.ObsPassword==expected.ObsPassword &&

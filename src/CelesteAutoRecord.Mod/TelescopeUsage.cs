@@ -9,7 +9,11 @@ internal sealed class TelescopeUsage
     private static readonly FieldInfo Interacting = typeof(Lookout).GetField("interacting", BindingFlags.Instance | BindingFlags.NonPublic)!;
     private bool excluding;
     private int restoredUpdates;
-    public static bool Active(Level level) => level.Entities.OfType<Lookout>().Any(lookout => Interacting.GetValue(lookout) is true);
+    public static bool Active(Level level)
+    {
+        foreach (var entity in level.Entities) if (entity is Lookout lookout && Interacting.GetValue(lookout) is true) return true;
+        return false;
+    }
 
     public void Reset() { excluding = false; restoredUpdates = 0; }
 

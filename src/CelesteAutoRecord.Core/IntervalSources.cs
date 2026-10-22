@@ -43,18 +43,25 @@ public static class IntervalSources
     public static async Task BindAsync(RunManifest run, MediaExporter media, CancellationToken token)
     {
         if (!run.RecordingStopped) throw new InvalidOperationException("Cannot bind a live recording.");
-        var indexed = new List<(string File, double Start, double End)>();
+        var indexed = new List<(string File, double Start, double End, double Frame)>();
         double cursor = 0;
         foreach (var path in RawPaths(run)) {
             var info = await media.ProbeClosedAsync(run, path, token);
-            indexed.Add((Path.GetRelativePath(Path.Combine(run.Directory, "raw"), path), cursor, cursor + info.VideoDuration));
+            indexed.Add((Path.GetRelativePath(Path.Combine(run.Directory, "raw"), path), cursor, cursor + info.VideoDuration, info.FrameDuration));
             cursor += info.VideoDuration;
         }
         foreach (var clip in run.Maps.SelectMany(m => m.Attempts).Where(a => a.Clip != null).Select(a => a.Clip!)) {
             if (clip.SourceRunId != run.Id) continue;
             if (clip.RequestedEnd > cursor + 0.075) throw new InvalidDataException("Raw recording does not cover the saved interval. Sources retained.");
-            clip.Sources = indexed.Where(f => f.End > clip.Start && f.Start < clip.RequestedEnd)
-                .Select(f => new SourceRange(run.Id, f.File, Math.Max(0, clip.Start - f.Start), Math.Min(f.End, clip.RequestedEnd) - f.Start))
+            var containing = indexed.FirstOrDefault(f => f.End > clip.RequestedEnd + 0.000001);
+            if (containing.Frame <= 0) containing = indexed[^1];
+            // Matroska rounds frame PTS to milliseconds. Include the frame at
+            // the judgment but stop before the following rounded timestamp.
+            var boundary = containing.Start + (Math.Floor((clip.RequestedEnd - containing.Start + 0.00051) / containing.Frame) + 1) * containing.Frame - 0.00051;
+            var end = clip.IncludeEndFrame ? Math.Min(cursor, Math.Max(clip.RequestedEnd, boundary)) : clip.RequestedEnd;
+            if (clip.DeathLimit is { } death && death > clip.RequestedEnd + 0.000001) end = Math.Min(end, death);
+            clip.Sources = indexed.Where(f => f.End > clip.Start && f.Start < end)
+                .Select(f => new SourceRange(run.Id, f.File, Math.Max(0, clip.Start - f.Start), Math.Min(f.End, end) - f.Start))
                 .Where(s => s.End > s.Start + 0.001).ToList();
         }
     }

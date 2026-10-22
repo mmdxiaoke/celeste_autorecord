@@ -18,7 +18,7 @@ internal static partial class Program
         Event(GameEventKind.Checkpoint, 6, "C", "30,40");
         Event(GameEventKind.Advance, 7, "C", "30,40");
         var clip = ledger.Current.SuccessfulClips.Single();
-        Check(clip.Start == 3 && clip.RequestedEnd == 7, "Real checkpoint lost successful intervening room transitions.");
+        Check(clip.Start == 3 && clip.RequestedEnd == 6, "Real checkpoint lost successful intervening rooms or guessed an approach without position samples.");
         ledger.Apply(new(GameEventKind.Collectible, At("C", "30,40"), 8, "strawberry:1"), 8);
         Event(GameEventKind.Complete, 9, "D", "30,40");
         Check(ledger.Current.SuccessfulClips.Single() == clip && clip.RequestedEnd == 9 && ledger.Current.Room == "D", "Collection/completion did not extend the same successful life.");

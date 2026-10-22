@@ -30,7 +30,7 @@ internal static partial class Program
         Check((await media.ProbeAsync(output, default)).AudioTracks == 2, "Manual completion lost an audio track.");
         var sameFrame = new SegmentLedger(new RunManifest(), 1, 0.05);
         Apply(sameFrame, GameEventKind.MapStart, 0); Apply(sameFrame, GameEventKind.ManualCheckpoint, 1); Apply(sameFrame, GameEventKind.Death, 1);
-        Check(sameFrame.Current!.SuccessfulClips.Single().RequestedEnd == 0.95, "Same-frame manual point/death was not guarded.");
+        Check(sameFrame.Current!.SuccessfulClips.Single().RequestedEnd == 1, "Same-frame death removed confirmed manual progress.");
         var postRoll = new SegmentLedger(new RunManifest(), 1);
         Apply(postRoll, GameEventKind.MapStart, 0); Apply(postRoll, GameEventKind.ManualCheckpoint, 1); Apply(postRoll, GameEventKind.Advance, 2);
         Check(postRoll.Current!.SuccessfulClips.Single().RequestedEnd == 2, "Manual point did not inherit checkpoint post-roll.");

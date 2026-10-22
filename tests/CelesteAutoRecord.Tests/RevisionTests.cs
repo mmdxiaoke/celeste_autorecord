@@ -18,7 +18,7 @@ internal static partial class Program
         Apply(ledger, GameEventKind.Respawn, 14, "C");
         ledger.Apply(new GameEvent(GameEventKind.Collectible, Map(spawn: "C"), 15, "strawberry:1"), 15);
         Apply(ledger, GameEventKind.Death, 15.02, "C");
-        Check(Math.Abs(ledger.Current.Attempts.Last().Clip!.RequestedEnd - 14.97) < 0.00001, "Same-frame pickup/death retained black frames.");
+        Check(ledger.Current.Attempts.Last().Clip!.RequestedEnd == 15, "Death guard removed the confirmed pickup.");
         Apply(ledger, GameEventKind.Respawn, 16, "C");
         Check(!ledger.Current.Partial, "Collectible changed expected spawn.");
         ledger.Apply(new GameEvent(GameEventKind.Collectible, Map(spawn: "C"), 17, "strawberry:1"), 17);

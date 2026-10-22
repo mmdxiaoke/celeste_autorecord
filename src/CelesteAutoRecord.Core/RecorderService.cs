@@ -11,6 +11,7 @@ public sealed class RecorderService : IAsyncDisposable
         public readonly RunManifest Run = run;
         public readonly IObsClient Obs = obs;
         public readonly SegmentLedger Ledger = new(run, config.PostRollSeconds, config.DeathGuardMs / 1000.0, config.UseRespawnPositionJoin, config.SuspendAsDeath);
+        public readonly RoomCheckpointGate RoomCheckpoints = new(config.IgnoreQuickRoomReturns);
         public readonly MediaExporter Media = new(config);
         public double TimeOffset;
         public bool OwnsRecording;
@@ -33,7 +34,7 @@ public sealed class RecorderService : IAsyncDisposable
     private bool armed, disposed;
     private volatile bool stopRequested;
     private int pendingJobs, monitorQueued;
-    private int respawnDelayMs = 120;
+    private int respawnDelayMs = 60;
     private int completionBufferMs = 5000;
     private double telescopeCameraTolerancePixels = 2;
     private bool removeTelescopeSegments = true;
@@ -80,7 +81,12 @@ public sealed class RecorderService : IAsyncDisposable
         if (armed && !stopRequested && current == null && CanCapture(config)) await StartAsync(null, RecordClock.Now, true);
         else if (current == null) SetState(false, armed ? "waiting" : "idle");
     });
-    public void Submit(GameEvent evt) => Post(() => HandleGameAsync(evt));
+    public void Submit(GameEvent evt) => Post(async () => {
+        if (current is not { } ctx) { await HandleGameAsync(evt); return; }
+        var acceptedEvents = ctx.RoomCheckpoints.Push(evt);
+        ctx.Run.SuppressedRoomCheckpoints = ctx.RoomCheckpoints.Suppressed;
+        foreach (var accepted in acceptedEvents) await HandleGameAsync(accepted);
+    });
     public void FinishUnmappedRecording() => Post(async () => {
         if (current == null || current.Ledger.Current != null) { Notify("finish_unavailable", error: true); return; }
         armed = false; stopRequested = true;
@@ -200,7 +206,8 @@ public sealed class RecorderService : IAsyncDisposable
             await CheckVersionAsync(obs);
             var before = await obs.RequestAsync("GetRecordStatus", token: shutdown.Token);
             if (before.GetProperty("outputActive").GetBoolean()) throw new InvalidOperationException("OBS is already recording. Finish that recording first.");
-            var run = new RunManifest { OutputDirectory = Path.GetFullPath(config.OutputDirectory), CaptureOffsetMs = config.CaptureOffsetMs };
+            var run = new RunManifest { OutputDirectory = Path.GetFullPath(config.OutputDirectory), CaptureOffsetMs = config.CaptureOffsetMs,
+                IncludeJudgmentFrames = true, ClockTailStatus = config.SyncObsClock ? "pending" : "disabled" };
             run.Directory = IntervalSources.RunDirectory(run.OutputDirectory, run.Id);
             var raw = Path.Combine(run.Directory, "raw");
             Directory.CreateDirectory(raw);
@@ -282,13 +289,16 @@ public sealed class RecorderService : IAsyncDisposable
         }
         var rawTime = evt.Timestamp + ctx.TimeOffset + ctx.Config.CaptureOffsetMs / 1000.0;
         var time = Math.Max(0, rawTime);
+        if (evt.Kind == GameEventKind.MapStart) ctx.RoomCheckpoints.Push(evt);
         if (evt.Kind != GameEventKind.MapStart && ctx.Ledger.Current is { } existing && (existing.Completed || existing.Exited)) return;
         if (evt.Kind == GameEventKind.MapStart && ctx.Ledger.Current?.Key == evt.Map.Key && !ctx.Ledger.Current.Exited) return;
         if (evt.Kind == GameEventKind.MapStart && rawTime < 0) evt = evt with { Map = evt.Map with { Partial = true, RecordingStartedMidMap = true } };
         if (evt.Kind == GameEventKind.PositionSample) {
             // Position telemetry is kept in memory, not a manifest rewrite per
             // frame. Death persists the candidates until stable respawn resolves.
-            lock (ctx.Gate) ctx.Ledger.Apply(evt, time);
+            lock (ctx.Gate) {
+                if (ctx.Ledger.Apply(evt, time) != null) Save(ctx);
+            }
             return;
         }
         ClipRequest? update;
@@ -351,6 +361,7 @@ public sealed class RecorderService : IAsyncDisposable
     {
         SetState(false, "stopping");
         try {
+            foreach (var pending in ctx.RoomCheckpoints.Flush()) await HandleGameAsync(pending);
             lock (ctx.Gate) {
                 var time = Math.Max(0, RecordClock.Now + ctx.TimeOffset + ctx.Config.CaptureOffsetMs / 1000.0);
                 ctx.Ledger.CloseAllExclusions(time);
@@ -360,15 +371,48 @@ public sealed class RecorderService : IAsyncDisposable
             // to arrive before OBS is closed; those extra frames are not kept.
             if (ctx.Config.CaptureOffsetMs > 0) await Task.Delay(ctx.Config.CaptureOffsetMs);
             var state = await ctx.Obs.RequestAsync("GetRecordStatus");
+            double? stoppedAt = null;
+            double stopRoundTrip = 0;
             if (ctx.OwnsRecording && state.GetProperty("outputActive").GetBoolean()) {
+                var stopStarted = RecordClock.Now;
                 var stopped = await ctx.Obs.RequestAsync("StopRecord");
+                var stopReturned = RecordClock.Now;
+                stopRoundTrip = stopReturned - stopStarted;
                 await WaitStoppedAsync(ctx.Obs);
+                // OBS can queue its frontend stop after the request returns.
+                // Use the STOPPING event observed by the socket reader instead.
+                if ((ctx.Obs as IObsStopClock)?.StoppingObservedAt is { } observed && observed >= stopStarted && observed - stopStarted <= .1)
+                    stoppedAt = observed;
                 if (stopped.TryGetProperty("outputPath", out var path) && path.GetString() is { Length: > 0 } output)
                     MediaExporter.EnsureOwned(Path.Combine(ctx.Run.Directory, "raw"), output);
             }
             lock (ctx.Gate) {
                 ctx.Run.RecordingStopped = true;
                 ctx.Run.RawFiles = IntervalSources.FindRawFiles(ctx.Run);
+                Save(ctx);
+            }
+            // A very short output has no reliable tail. External stop/pause,
+            // missing sources and slow requests must never trigger rebasing.
+            if (ctx.Run.ClockTailStatus == "pending" && stoppedAt is { } anchor && !ctx.Run.HadError &&
+                state.GetProperty("outputDuration").GetDouble() >= 1000 && !state.GetProperty("outputPaused").GetBoolean()) {
+                try {
+                    double duration = 0;
+                    MediaInfo? last = null;
+                    foreach (var raw in IntervalSources.RawPaths(ctx.Run)) {
+                        last = await ctx.Media.ProbeClosedAsync(ctx.Run, raw, shutdown.Token); duration += last.VideoDuration;
+                    }
+                    // OBS's normal muxer stops on system DTS, not presentation
+                    // PTS. Remove the final encoder reorder tail (B-frames).
+                    if (last?.DecodeDuration is { } decode)
+                        ClockTailCalibration.Apply(ctx.Run, duration - last.VideoDuration + decode, anchor, ctx.TimeOffset, stopRoundTrip);
+                    else ctx.Run.ClockTailStatus = "no_decode_clock";
+                } catch (Exception ex) when (ex is not OperationCanceledException) {
+                    ctx.Run.ClockTailStatus = "tail_unavailable";
+                }
+                Save(ctx);
+            }
+            if (ctx.Run.ClockTailStatus == "pending") {
+                ctx.Run.ClockTailStatus = !state.GetProperty("outputActive").GetBoolean() ? "external_stop" : stoppedAt == null ? "no_stop_event" : ctx.Run.HadError ? "abnormal_stop" : "short_output";
                 Save(ctx);
             }
             if (ctx.Config.CleanRawAfterExport && !ctx.Run.HadError && ctx.Run.Maps.Count == 0)
@@ -404,12 +448,14 @@ public sealed class RecorderService : IAsyncDisposable
         try {
             while (await timer.WaitForNextTickAsync(shutdown.Token)) {
                 if (Interlocked.Exchange(ref monitorQueued, 1) != 0) continue;
+                var pollQueuedAt = RecordClock.Now;
                 Post(async () => {
                     try {
                         PollProcessing();
                         var ctx = current;
                         if (ctx == null) return;
                         try {
+                            foreach (var pending in ctx.RoomCheckpoints.Expire(pollQueuedAt)) await HandleGameAsync(pending);
                             var before = RecordClock.Now;
                             var state = await ctx.Obs.RequestAsync("GetRecordStatus", token: shutdown.Token);
                             var after = RecordClock.Now;

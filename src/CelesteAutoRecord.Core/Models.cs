@@ -33,7 +33,9 @@ public sealed class RecorderConfig
     public int Crf { get; set; } = 18;
     public double PostRollSeconds { get; set; } = 1;
     public bool UseRespawnPositionJoin { get; set; } = true;
-    public int RespawnDelayMs { get; set; } = 120;
+    public int RespawnDelayMs { get; set; } = 60;
+    public int RespawnTimingProfileVersion { get; set; } = 1;
+    public bool IgnoreQuickRoomReturns { get; set; } = true;
     public int DeathGuardMs { get; set; } = 50;
     public int CompletionBufferMs { get; set; } = 5000;
     public double TelescopeCameraTolerancePixels { get; set; } = 2;
@@ -52,6 +54,8 @@ public sealed class RecorderConfig
         var result = File.Exists(path) ? JsonSerializer.Deserialize<RecorderConfig>(File.ReadAllText(path), JsonFiles.Options)! : new RecorderConfig();
         if (File.Exists(path)) {
             using var saved = JsonDocument.Parse(File.ReadAllText(path));
+            if (!saved.RootElement.TryGetProperty(nameof(RespawnTimingProfileVersion), out _) && result.RespawnDelayMs == 120)
+                result.RespawnDelayMs = 60;
             if (!saved.RootElement.TryGetProperty(nameof(BlackDetectionProfileVersion), out _) &&
                 result.BlackPixelThreshold == 0.02 && result.BlackPictureThreshold == 0.995) {
                 result.BlackPixelThreshold = 0.05; result.BlackPictureThreshold = 0.975;
@@ -106,6 +110,10 @@ public sealed class RunManifest
     public List<ExcludedInterval> ExcludedIntervals { get; set; } = [];
     public List<ObsClockSample> ClockSamples { get; set; } = [];
     public int CaptureOffsetMs { get; set; }
+    public double? ClockTailCorrectionSeconds { get; set; }
+    public string ClockTailStatus { get; set; } = "legacy";
+    public int SuppressedRoomCheckpoints { get; set; }
+    public bool IncludeJudgmentFrames { get; set; }
 }
 public sealed record ExcludedInterval(double Start, double End, string Reason = "telescope");
 public sealed class MapRecording
@@ -116,6 +124,7 @@ public sealed class MapRecording
     public string Name { get; set; } = "";
     public string? Room { get; set; }
     public bool UsesRespawnPositionJoin { get; set; }
+    public int FailedAttempts { get; set; }
     public string? RouteId { get; set; }
     public int SaveSlot { get; set; } = -2;
     public bool Suspended { get; set; }
@@ -143,9 +152,17 @@ public sealed class Attempt
     public string? CheckpointIdentity { get; set; }
     public bool Alive { get; set; } = true;
     public double? PendingEnd { get; set; }
+    public double? ConfirmedEnd { get; set; }
+    public RespawnApproach? Approach { get; set; }
     public SavedClip? Clip { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
-    public List<PositionSample> PendingPositions { get; } = [];
+    public List<PositionSample> PendingPositions { get; set; } = [];
+}
+public sealed class RespawnApproach
+{
+    public double UpdatedAt { get; set; }
+    public PlayerPosition? Target { get; set; }
+    public double? ReachedAt { get; set; }
 }
 public sealed class SavedClip
 {
@@ -163,6 +180,8 @@ public sealed class SavedClip
     public string? MapSessionId { get; set; }
     public List<SourceRange> Sources { get; set; } = [];
     public PositionJoin? PositionJoin { get; set; }
+    public bool IncludeEndFrame { get; set; }
+    public double? DeathLimit { get; set; }
 }
 public sealed record SourceRange(string RunId, string FileName, double Start, double End);
 public sealed record VerifiedExport(string RunId, string MapId, string FinalPath, MediaFileStamp File);
@@ -175,7 +194,8 @@ public static class JsonFiles
     {
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var temporary = path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(value, Options));
+        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+            JsonSerializer.Serialize(file, value, value.GetType(), Options);
         File.Move(temporary, path, true);
     }
     public static RunManifest ReadManifest(string path)

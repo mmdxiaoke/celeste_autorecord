@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace CelesteAutoRecord.Core;
 
-public sealed record MediaInfo(double FirstPts, double VideoDuration, int Width, int Height, int AudioTracks, double FrameDuration = 1.0 / 60);
+public sealed record MediaInfo(double FirstPts, double VideoDuration, int Width, int Height, int AudioTracks, double FrameDuration = 1.0 / 60, double? DecodeDuration = null);
 public sealed class MediaExporter(RecorderConfig config)
 {
     private readonly Dictionary<string, CachedMediaInfo> cache = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -30,7 +30,7 @@ public sealed class MediaExporter(RecorderConfig config)
         path = Path.GetFullPath(path);
         var stamp = MediaFileStamp.Read(path);
         if (cache.TryGetValue(path, out var cached) && cached.File == stamp) return cached.Info;
-        var json = await ProcessAsync(config.FfprobePath, ["-v", "error", "-show_streams", "-select_streams", "v:0", "-show_packets", "-show_entries", "packet=pts_time,duration_time:stream=width,height,r_frame_rate", "-of", "json", path], token);
+        var json = await ProcessAsync(config.FfprobePath, ["-v", "error", "-show_streams", "-select_streams", "v:0", "-show_packets", "-show_entries", "packet=pts_time,dts_time,duration_time:stream=width,height,r_frame_rate", "-of", "json", path], token);
         using var doc = JsonDocument.Parse(json);
         var streams = doc.RootElement.GetProperty("streams");
         if (streams.GetArrayLength() == 0) throw new InvalidDataException("No video stream: " + path);
@@ -40,17 +40,21 @@ public sealed class MediaExporter(RecorderConfig config)
         if (!double.IsFinite(fps) || fps <= 0) throw new InvalidDataException("Invalid video frame rate.");
         var first = double.PositiveInfinity;
         var end = double.NegativeInfinity;
+        var decodeEnd = double.NegativeInfinity;
         foreach (var packet in doc.RootElement.GetProperty("packets").EnumerateArray()) {
             if (!packet.TryGetProperty("pts_time", out var ptsText)) continue;
             var pts = double.Parse(ptsText.GetString()!, CultureInfo.InvariantCulture);
             var duration = packet.TryGetProperty("duration_time", out var dt) ? double.Parse(dt.GetString()!, CultureInfo.InvariantCulture) : 1 / fps;
             first = Math.Min(first, pts);
             end = Math.Max(end, pts + (duration > 0 ? duration : 1 / fps));
+            if (packet.TryGetProperty("dts_time", out var dtsText) && double.TryParse(dtsText.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var dts))
+                decodeEnd = Math.Max(decodeEnd, dts + (duration > 0 ? duration : 1 / fps));
         }
         if (!double.IsFinite(first) || end <= first) throw new InvalidDataException("Empty video: " + path);
         var audioJson = await ProcessAsync(config.FfprobePath, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", path], token);
         using var audio = JsonDocument.Parse(audioJson);
-        var info = new MediaInfo(first, end - first, stream.GetProperty("width").GetInt32(), stream.GetProperty("height").GetInt32(), audio.RootElement.GetProperty("streams").GetArrayLength(), 1 / fps);
+        var info = new MediaInfo(first, end - first, stream.GetProperty("width").GetInt32(), stream.GetProperty("height").GetInt32(), audio.RootElement.GetProperty("streams").GetArrayLength(), 1 / fps,
+            double.IsFinite(decodeEnd) && decodeEnd > first ? decodeEnd - first : null);
         if (stamp != MediaFileStamp.Read(path)) throw new IOException("Recording changed while being inspected.");
         cache[path] = new(stamp, info);
         return info;
@@ -154,7 +158,7 @@ public sealed class MediaExporter(RecorderConfig config)
                 } else pieces.Add((path, info, info.FirstPts + source.Start, info.FirstPts + end));
                 coverage += end - source.Start;
             }
-            if (Math.Abs(coverage - (clip.RequestedEnd - clip.Start)) > 0.075)
+            if (Math.Abs(coverage - (clip.RequestedEnd - clip.Start)) > 0.075 + (clip.IncludeEndFrame ? pieces.Select(p => p.Info.FrameDuration).DefaultIfEmpty(0).Max() : 0))
                 throw new InvalidDataException("Source interval coverage is incomplete. Raw recordings retained.");
         }
         if (pieces.Count == 0) throw new InvalidDataException("No successful intervals to render.");

@@ -22,6 +22,8 @@ public sealed class AutoRecordSettings : EverestModuleSettings
     public bool SkipSavedStateRecording { get; set; }
     [SettingName("AUTORECORD_RECORD_EXCLUDED")]
     public bool RecordMenusAndLobbies { get; set; }
+    [SettingName("AUTORECORD_QUICK_RETURNS")]
+    public bool IgnoreQuickRoomReturns { get; set; } = true;
     [SettingName("AUTORECORD_MINIMAL_DISPLAY")]
     public bool MinimalDisplay { get; set; } = true;
     [SettingName("AUTORECORD_HIDE_WHILE_RECORDING")]
