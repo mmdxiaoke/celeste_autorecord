@@ -9,7 +9,7 @@ using Monocle;
 
 namespace CelesteAutoRecord.Mod;
 
-public sealed class AutoRecordModule : EverestModule
+public sealed partial class AutoRecordModule : EverestModule
 {
     public static AutoRecordModule Instance { get; private set; } = null!;
     public override Type SettingsType => typeof(AutoRecordSettings);
@@ -41,6 +41,8 @@ public sealed class AutoRecordModule : EverestModule
     private bool telescopeActive;
     private readonly TelescopeUsage telescopeUsage = new();
     private bool resuming;
+    private bool forceNewAttempt;
+    private string? restartingSid;
     private MapInfo? pendingDebugMap;
     private string? debugResumeFrom;
     private double nextAdvance;
@@ -64,10 +66,12 @@ public sealed class AutoRecordModule : EverestModule
         Recorder = new RecorderService(() => {
             var config = RecorderConfig.Load(ConfigPath, toolsDirectory);
             config.RecordMenusAndLobbies = Settings.RecordMenusAndLobbies;
+            config.ContinuousMenus = Settings.ContinuousMenus;
             config.UseRespawnPositionJoin = Settings.UseRespawnPositionJoin;
             config.IgnoreQuickRoomReturns = Settings.IgnoreQuickRoomReturns;
             return config;
         }, calibrationDisplay: Calibration);
+        InstallPanels();
         Recorder.Notification += OnNotice;
         Recorder.ResumeProcessing();
         Everest.Events.Level.OnEnter += Enter;
@@ -95,6 +99,7 @@ public sealed class AutoRecordModule : EverestModule
         Everest.Events.Player.OnDie -= Die;
         Everest.Events.Celeste.OnSceneTransition -= SceneTransition;
         Everest.Events.Celeste.OnExiting -= Exiting;
+        RemovePanels();
         Recorder.Notification -= OnNotice;
         foreach (var hud in Engine.Scene?.Entities.OfType<RecorderHud>().ToArray() ?? []) hud.RemoveSelf();
         foreach (var renderer in Engine.Scene?.RendererList.Renderers.OfType<RecorderOverlayRenderer>().ToArray() ?? []) Engine.Scene!.Remove(renderer);
@@ -130,14 +135,28 @@ public sealed class AutoRecordModule : EverestModule
     {
         base.CreateModMenuSection(menu, inGame, snapshot);
         menu.Add(CreateRecordingModeOption());
+        menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_LIBRARY")).Pressed(() => {
+            if (configurationTask is not { IsCompleted: false })
+                configurationTask = ConfigurationLauncher.OpenAsync(toolsDirectory, ConfigPath, OnNotice, true);
+        }));
+        if (Engine.Scene is Level here) {
+            var sid = here.Session.Area.SID;
+            menu.Add(new TextMenu.Slider(RecorderText.Get("AUTORECORD_CLASSIFY"),
+                i => RecorderText.Get(new[] { "AUTORECORD_AUTO", "AUTORECORD_PLAY", "AUTORECORD_LOBBY" }[i]), 0, 2,
+                Settings.LobbyOverrides.TryGetValue(sid, out var forced) ? forced ? 2 : 1 : 0).Change(i => {
+                    if (i == 0) Settings.LobbyOverrides.Remove(sid);
+                    else Settings.LobbyOverrides[sid] = i == 2;
+                }));
+        }
         menu.Add(CreateRetentionOption());
         var configure = new TextMenu.Button(RecorderText.Get("AUTORECORD_CONFIGURE"));
         configure.Disabled = Recorder.Status.State is "connecting" or "stopping" or "calibrating" || Recorder.Status.Recording;
         menu.Add(configure.Pressed(OpenConfiguration));
-        menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_DIAGNOSE")).Pressed(() => Recorder.Diagnose()));
+        menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_DIAGNOSE")).Pressed(Recorder.Diagnose));
         menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_RETRY_PROCESSING")).Pressed(() => Recorder.ResumeProcessing(true)));
         menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_CLEANUP")).Pressed(() => Recorder.CleanMaterials()));
         menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_TOGGLE_MENU")).Pressed(Toggle));
+        AddContinuationChoices(menu);
         menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_OPEN_OUTPUT")).Pressed(() => {
             try {
                 var config = RecorderConfig.Load(ConfigPath, toolsDirectory);
@@ -145,6 +164,28 @@ public sealed class AutoRecordModule : EverestModule
                 Process.Start(new ProcessStartInfo(config.OutputDirectory) { UseShellExecute = true });
             } catch (Exception ex) { OnNotice(new Notice("error", Detail: ex.Message, Error: true)); }
         }));
+    }
+    internal void AddContinuationChoices(TextMenu menu)
+    {
+        foreach (var choice in Recorder.ContinuationChoices) {
+            int selected = 0;
+            var slider = new TextMenu.Slider(RecorderText.Get("AUTORECORD_RESUME_SELECT") + " · " + choice.MapName,
+                index => choice.Candidates.Count == 0 ? RecorderText.Get("AUTORECORD_RESUME_UNAVAILABLE") :
+                    (choice.Candidates[index].Rollback ? RecorderText.Get("AUTORECORD_ROLLBACK") + " " :
+                     choice.Candidates[index].FullHistory ? RecorderText.Get("AUTORECORD_FULL_HISTORY") + " " : "") + choice.Candidates[index].Label,
+                0, Math.Max(0, choice.Candidates.Count - 1), 0);
+            slider.Disabled = choice.Candidates.Count == 0;
+            slider.Change(value => selected = value);
+            menu.Add(slider);
+            var use = new TextMenu.Button(RecorderText.Get("AUTORECORD_RESUME_USE"));
+            use.Disabled = choice.Candidates.Count == 0;
+            menu.Add(use.Pressed(() => {
+                use.Disabled = true;
+                var candidate = choice.Candidates[selected];
+                Recorder.ChooseContinuation(choice.Id, candidate.RunId, candidate.MapId);
+            }));
+            menu.Add(new TextMenu.Button(RecorderText.Get("AUTORECORD_RESUME_NEW")).Pressed(() => Recorder.ChooseContinuation(choice.Id, null, null)));
+        }
     }
     internal TextMenu.Slider CreateRecordingModeOption()
     {
@@ -184,23 +225,36 @@ public sealed class AutoRecordModule : EverestModule
     internal void Tick()
     {
         Calibration.Update(Engine.Scene);
-        if (Calibration.Active) return;
+        if (Calibration.Active) { SuppressShortcuts(); return; }
+        if (Recorder.RouteFor(mapKey) is { } restored && _Session is AutoRecordSession savedRoute && savedRoute.RouteId != restored) {
+            savedRoute.RouteId = mapRouteId = restored;
+            sampleMap = null;
+        }
         AdvanceCompletion(RecordClock.Now);
+        ObserveList();
         if (lastExtraCapture != Settings.RecordMenusAndLobbies) RefreshLocation(Engine.Scene);
-        static bool ControllerHeld(ButtonBinding binding) => binding.Buttons.Count > 0 && MInput.GamePads.Any(pad =>
-            binding.Buttons.All(button => pad.Check(button)));
-        if (recordingChord.Pressed(Settings.RecordingCombination.Keys, key => MInput.Keyboard.Check(key), ControllerHeld(Settings.RecordingCombination))) {
+        var inputAvailable = MInput.Active && !MInput.Disabled && Engine.Instance?.IsActive == true;
+        static bool ControllerHeld(ButtonBinding binding) => binding.Buttons.Count > 0 && binding.Buttons.All(button => button != 0) && MInput.GamePads.Any(pad =>
+            pad.CurrentState.IsConnected && binding.Buttons.All(button => pad.Check(button, 0.2f)));
+        bool Pressed(RecordingChord chord, ButtonBinding binding) =>
+            chord.Pressed(binding.Keys, key => MInput.Keyboard.Check(key), ControllerHeld(binding), inputAvailable);
+        if (Pressed(recordingChord, Settings.RecordingCombination)) {
             Settings.RecordingCombination.ConsumePress(); Toggle();
         }
-        if (finishChord.Pressed(Settings.FinishCombination.Keys, key => MInput.Keyboard.Check(key), ControllerHeld(Settings.FinishCombination))) {
+        if (Pressed(finishChord, Settings.FinishCombination)) {
             Settings.FinishCombination.ConsumePress(); RequestFinish();
         }
-        if (manualChord.Pressed(Settings.ManualCheckpointCombination.Keys, key => MInput.Keyboard.Check(key), ControllerHeld(Settings.ManualCheckpointCombination))) {
+        if (Pressed(manualChord, Settings.ManualCheckpointCombination)) {
             Settings.ManualCheckpointCombination.ConsumePress(); RequestManualCheckpoint(Engine.Scene as Level);
         }
-        if (cleanupChord.Pressed(Settings.CleanupCombination.Keys, key => MInput.Keyboard.Check(key), ControllerHeld(Settings.CleanupCombination))) {
+        if (Pressed(cleanupChord, Settings.CleanupCombination)) {
             Settings.CleanupCombination.ConsumePress(); Recorder.CleanMaterials();
         }
+    }
+    private void SuppressShortcuts()
+    {
+        foreach (var chord in new[] { recordingChord, finishChord, manualChord, cleanupChord })
+            chord.Pressed([], _ => false, inputAvailable: false);
     }
     private void RequestManualCheckpoint(Level? level)
     {
@@ -223,7 +277,7 @@ public sealed class AutoRecordModule : EverestModule
             else { finishConfirmation.Reset(); FinishCompletionEarly(); }
             return;
         }
-        if (Settings.RecordMenusAndLobbies && Recorder.Status.Recording && (completed || !initialized || Engine.Scene is not Level)) {
+        if (Settings.RecordMenusAndLobbies && Recorder.Status.Recording && (isLobby || completed || !initialized || Engine.Scene is not Level)) {
             if (!finishConfirmation.Press("outside-map-capture", RecordClock.Now)) OnNotice(new Notice("finish_confirm"));
             else { finishConfirmation.Reset(); Recorder.FinishUnmappedRecording(); }
             return;
@@ -274,7 +328,13 @@ public sealed class AutoRecordModule : EverestModule
         FinishCompletionEarly();
         finishConfirmation.Reset();
         session = next;
-        isLobby = MapClassifier.Classify(next.MapData) == CaptureLocation.LobbyMap;
+        isLobby = Settings.LobbyOverrides.TryGetValue(next.Area.SID, out var forced) ? forced : MapClassifier.Classify(next.MapData) == CaptureLocation.LobbyMap;
+        var now = RecordClock.Now;
+        introStart = selection.Consume(next.Area.SID + ":" + next.Area.Mode, now, Settings.IntroLimitSeconds);
+        listTime = firstDraw = null; lastItem = null; shownSid = null;
+        if (Settings.KeepLobbyWalk && lobbySince != null) introStart = lobbySince;
+        if (!Settings.RecordMenusAndLobbies || isLobby || !Recorder.Status.Recording) introStart = null;
+        lobbySince = isLobby ? now : null;
         mapKey = next.Area.SID + ":" + next.Area.Mode + ":" + Guid.NewGuid().ToString("N");
         mapRouteId = null; mapSaveSlot = -2;
         initialized = died = completed = false;
@@ -282,6 +342,8 @@ public sealed class AutoRecordModule : EverestModule
         telescopeActive = false;
         telescopeUsage.Reset();
         resuming = fromSaveData;
+        forceNewAttempt = !fromSaveData && restartingSid == next.Area.SID + ":" + next.Area.Mode;
+        restartingSid = null;
         debugResumeFrom = null;
         RestoreDebugContinuation(next);
         nextAdvance = 0;
@@ -291,7 +353,7 @@ public sealed class AutoRecordModule : EverestModule
         sampleMap = null;
         visibleStart.Reset();
         collectibles.Reset(next);
-        SetLocation(MapClassifier.Classify(next.MapData), true);
+        SetLocation(isLobby ? CaptureLocation.LobbyMap : Settings.LobbyOverrides.ContainsKey(next.Area.SID) ? CaptureLocation.GameplayMap : MapClassifier.Classify(next.MapData), true);
     }
     private void EnsureSession(Session next)
     {
@@ -343,7 +405,7 @@ public sealed class AutoRecordModule : EverestModule
     }
     private void StartVisible(Level level, Player player, double frameTime)
     {
-        if (isLobby && !Settings.RecordMenusAndLobbies) return;
+        if (isLobby) return;
         bool visible = GameplayVisibility.CanStart(level, player);
         int delay = died || resuming || debugResumeFrom != null ? Recorder.RespawnDelayMs : 0;
         if (visible && visibleStart.FirstVisibleAt == null) {
@@ -358,7 +420,7 @@ public sealed class AutoRecordModule : EverestModule
             judgmentGuardActive = false;
             spawnPoint = visibleSpawn;
             room = entry.Room;
-            Recorder.Submit(new(GameEventKind.MapStart, entry, start, Position: visiblePosition));
+            Recorder.Submit(new(GameEventKind.MapStart, entry, start, Position: visiblePosition, PanelStart: introStart));
             pendingDebugMap = null;
             debugResumeFrom = null;
         } else if (died) {
@@ -397,7 +459,7 @@ public sealed class AutoRecordModule : EverestModule
         if (initialized && !completed && Settings.SkipSavedStateRecording && SpeedrunState.HasSave && !ReferenceEquals(session, level.Session))
             EnsureSession(level.Session);
         if (completed) return;
-        if (isLobby && !Settings.RecordMenusAndLobbies) return;
+        if (isLobby) return;
         var player = level.Tracker.GetEntity<Player>();
         if (player == null || player.Dead) { visibleStart.Reset(); return; }
         if (!initialized || died) StartVisible(level, player, frameTime);
@@ -405,7 +467,7 @@ public sealed class AutoRecordModule : EverestModule
         if (!Recorder.Status.Recording) return;
         var practice = UpdateSpeedrunGuard(level);
         var looking = false;
-        if (Recorder.RemovesTelescopeSegments) looking = telescopeUsage.Update(level, player, Recorder.TelescopeCameraTolerancePixels);
+        if (Recorder.RemovesTelescopeSegments) looking = telescopeUsage.Update(level, player, Recorder.TelescopeCameraTolerancePixels, frameTime);
         else telescopeUsage.Reset();
         if (looking != telescopeActive) {
             telescopeActive = looking;
@@ -464,6 +526,7 @@ public sealed class AutoRecordModule : EverestModule
         var info = Info(level);
         if (judgmentGuardActive) { Recorder.Submit(new(GameEventKind.Complete, info, now)); return; }
         if (!Recorder.Status.Armed) { Recorder.Submit(new(GameEventKind.Complete, info, now)); return; }
+        stats = Settings.KeepStats ? new StatisticsTail() : null;
         pendingCompletion = new(info, level.Session,
             new CompletionTail(now, Recorder.CompletionBufferMs / 1000.0, CompletionPictureObserver.HasPicture(level.Session)));
         telescopeActive = false;
@@ -493,7 +556,17 @@ public sealed class AutoRecordModule : EverestModule
     internal void AdvanceCompletion(double now)
     {
         if (pendingCompletion is not { } pending) return;
-        if (pending.Tail.ReadyAt(now) is { } end) FinishCompletion(end);
+        if (stats is { } tail) {
+            tail.CardEnd ??= Settings.KeepCard ? pending.Tail.ReadyAt(now) : pending.Tail.Started;
+            if (tail.Ready(now, Settings.StatsHoldSeconds) is { } ready) FinishCompletion(ready);
+            else if (tail.Menu == null && now - pending.Tail.Started >= 120) {
+                OnNotice(new Notice("completion_timeout", Error: true));
+                FinishCompletion(tail.CardEnd ?? pending.Tail.FinishEarly(now));
+            }
+            return;
+        }
+        if (!Settings.KeepCard) FinishCompletion(pending.Tail.Started);
+        else if (pending.Tail.ReadyAt(now) is { } end) FinishCompletion(end);
         else if (now - pending.Tail.Started >= 120) {
             OnNotice(new Notice("completion_timeout", Error: true));
             FinishCompletion(pending.Tail.FinishEarly(now));
@@ -504,13 +577,15 @@ public sealed class AutoRecordModule : EverestModule
         if (pendingCompletion is not { } pending) return;
         pendingCompletion = null;
         completionPicture.Reset();
-        Recorder.Submit(new(GameEventKind.Complete, pending.Map, end));
+        Recorder.Submit(new(GameEventKind.Complete, pending.Map, end,
+            GapStart: stats?.CardEnd, GapEnd: stats?.Transition));
+        stats = null; statsPanel = null;
         // Ordered behind Complete so scope changes cannot abandon this map.
         if (refreshLocation) SetLocation(CaptureLocation.OutsideMap);
     }
     private void FinishCompletionEarly()
     {
-        if (pendingCompletion is { } pending) FinishCompletion(pending.Tail.FinishEarly(RecordClock.Now), false);
+        if (pendingCompletion is { } pending) FinishCompletion(stats?.LastFrame ?? stats?.Transition ?? stats?.CardEnd ?? pending.Tail.FinishEarly(RecordClock.Now), false);
     }
     internal void CompletionRendered(AreaComplete scene, double now, bool ready)
     {
@@ -528,8 +603,10 @@ public sealed class AutoRecordModule : EverestModule
             AdvanceCompletion(RecordClock.Now);
         }
         if (initialized && !completed) {
-            var kind = mode == LevelExit.Mode.SaveAndQuit ? GameEventKind.Suspend : GameEventKind.MapExit;
-            Recorder.Submit(new GameEvent(kind, Info(level), judgmentGuardActive ? RecordClock.Now : lastGameplayTime));
+            var restart = mode is LevelExit.Mode.Restart or LevelExit.Mode.GoldenBerryRestart;
+            restartingSid = restart ? exitSession.Area.SID + ":" + exitSession.Area.Mode : null;
+            var kind = restart ? GameEventKind.Abandon : mode == LevelExit.Mode.SaveAndQuit ? GameEventKind.Suspend : GameEventKind.MapExit;
+            Recorder.Submit(new GameEvent(kind, Info(level), judgmentGuardActive ? RecordClock.Now : lastGameplayTime, GoldenRestart: mode == LevelExit.Mode.GoldenBerryRestart && Settings.ContinuousGolden));
         }
         nextAdvance = 0;
         session = null;
@@ -541,6 +618,7 @@ public sealed class AutoRecordModule : EverestModule
         var area = AreaData.Get(level.Session.Area);
         var sid = level.Session.Area.SID + ":" + level.Session.Area.Mode;
         if (_Session is not AutoRecordSession recordingSession) _Session = recordingSession = new AutoRecordSession();
+        if (Recorder?.RouteFor(mapKey) is { } restoredRoute) recordingSession.RouteId = mapRouteId = restoredRoute;
         if (recordingSession.Sid != "" && recordingSession.Sid != sid) recordingSession.RouteId = Guid.NewGuid().ToString("N");
         recordingSession.Sid = sid;
         if (judgmentGuardActive && mapRouteId != null) recordingSession.RouteId = mapRouteId;
@@ -549,7 +627,7 @@ public sealed class AutoRecordModule : EverestModule
         return new MapInfo(mapKey, sid, Dialog.Clean(area.Name) + " " + level.Session.Area.Mode, SpawnKey(level),
             !level.Session.StartedFromBeginning || resuming, recordingSession.RouteId, SaveData.Instance?.FileSlot ?? -1, resuming, IsLobby: isLobby,
             DebugResumeFrom: debugResumeFrom, RespawnPointId: RespawnPointKey(level), Room: level.Session.Level,
-            RespawnPosition: level.Session.RespawnPoint is { } point ? new PlayerPosition(point.X, point.Y, level.Session.Level) : null);
+            RespawnPosition: level.Session.RespawnPoint is { } point ? new PlayerPosition(point.X, point.Y, level.Session.Level) : null, NewAttempt: forceNewAttempt);
     }
     private static string SpawnKey(Level level)
         => level.Session.Level + ":" + RespawnPointKey(level);
@@ -581,10 +659,14 @@ public sealed class AutoRecordModule : EverestModule
         // Completion artwork is still part of the map's capture, even when
         // menu/lobby recording is off and LevelExit has replaced the level.
         if (pendingCompletion != null) { SetLocation(CaptureLocation.GameplayMap); return; }
+        if (restartingSid != null && scene is LevelExit or LevelLoader or LevelEnter) return;
         if (scene is Level level) {
             EnsureSession(level.Session);
             var value = MapClassifier.Classify(level.Session.MapData, level.Entities);
-            isLobby |= value == CaptureLocation.LobbyMap;
+            if (Settings.LobbyOverrides.TryGetValue(level.Session.Area.SID, out var forced)) {
+                isLobby = forced;
+                value = forced ? CaptureLocation.LobbyMap : CaptureLocation.GameplayMap;
+            } else isLobby |= value == CaptureLocation.LobbyMap;
             SetLocation(completed && !Settings.RecordMenusAndLobbies ? CaptureLocation.OutsideMap : isLobby ? CaptureLocation.LobbyMap : value);
         } else if (scene is not (LevelLoader or LevelEnter)) SetLocation(CaptureLocation.OutsideMap);
     }
@@ -593,9 +675,14 @@ public sealed class AutoRecordModule : EverestModule
         if (pendingCompletion is { } ending) {
             if (next is AreaComplete card && ReferenceEquals(card.Session, ending.Session))
                 completionPicture.Attach(card, ready => CompletionRendered(card, RecordClock.Now, ready));
+            else if (stats is { } tail && next is OverworldLoader or Overworld) {
+                tail.Transition ??= RecordClock.Now;
+                if (next is Overworld) tail.Menu = RecordClock.Now;
+            }
             else if (next is not LevelExit && !(next is Level live && ReferenceEquals(live.Session, ending.Session)))
                 FinishCompletionEarly();
         }
+        if (previous is Overworld && next is not (LevelEnter or LevelLoader or Level)) listTime = null;
         if (previous is Level level && next is Celeste.Editor.MapEditor) {
             if (initialized && !completed && (!isLobby || Settings.RecordMenusAndLobbies)) {
                 var source = Info(level);

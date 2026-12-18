@@ -4,8 +4,8 @@ using System.Text.Json;
 
 namespace CelesteAutoRecord.Core;
 
-public sealed record MediaInfo(double FirstPts, double VideoDuration, int Width, int Height, int AudioTracks, double FrameDuration = 1.0 / 60, double? DecodeDuration = null);
-public sealed class MediaExporter(RecorderConfig config)
+public sealed record MediaInfo(double FirstPts, double VideoDuration, int Width, int Height, int AudioTracks, double FrameDuration = 1.0 / 60, double? DecodeDuration = null, long VideoPackets = 0);
+public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = true)
 {
     private readonly Dictionary<string, CachedMediaInfo> cache = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly Dictionary<string, (MediaFileStamp File, bool BlackChecked)> validated = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -54,7 +54,7 @@ public sealed class MediaExporter(RecorderConfig config)
         var audioJson = await ProcessAsync(config.FfprobePath, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", path], token);
         using var audio = JsonDocument.Parse(audioJson);
         var info = new MediaInfo(first, end - first, stream.GetProperty("width").GetInt32(), stream.GetProperty("height").GetInt32(), audio.RootElement.GetProperty("streams").GetArrayLength(), 1 / fps,
-            double.IsFinite(decodeEnd) && decodeEnd > first ? decodeEnd - first : null);
+            double.IsFinite(decodeEnd) && decodeEnd > first ? decodeEnd - first : null, doc.RootElement.GetProperty("packets").GetArrayLength());
         if (stamp != MediaFileStamp.Read(path)) throw new IOException("Recording changed while being inspected.");
         cache[path] = new(stamp, info);
         return info;
@@ -71,7 +71,7 @@ public sealed class MediaExporter(RecorderConfig config)
         var entry = cache[path];
         if (saved != entry) {
             run.RawMedia[key] = entry;
-            JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
+            if (persistMetadata) JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
         }
         return info;
     }
@@ -109,15 +109,24 @@ public sealed class MediaExporter(RecorderConfig config)
     {
         var pieces = new List<(string Path, MediaInfo Info, double Start, double End)>();
         var origins = new Dictionary<string, RunManifest> { [run.Id] = run };
+        var gameplay = new Dictionary<string, List<(string Path, double Start, double End)>>();
         var bound = new HashSet<string>();
         var fileOffsets = new Dictionary<string, Dictionary<string, double>>();
         if (!map.Completed) throw new InvalidOperationException("Only completed maps are rendered.");
+        if (map.PendingContinuationEntry != null) throw new InvalidDataException("Choose the earlier recording first.");
+        if (run.Schema == 2 && !map.HasLocalFootage(run.Id))
+            throw new InvalidDataException("This visit has no confirmed video. Earlier footage and all raw recordings retained.");
+        if (map.PreviousRunId != null && map.PrefixClips.Count == 0)
+            throw new InvalidDataException("Continuation history missing. Raw recordings retained.");
+        var plan = new SourcePlan();
         foreach (var clip in map.SuccessfulClips) {
+            plan.Expect(clip.SourceRunId ?? clip.Id);
             if (clip.RequestedEnd <= clip.Start + 0.001) continue;
             if (clip.SourceRunId == null) {
                 if (clip.Path == null || clip.SavedRevision != clip.Revision) throw new InvalidDataException("Missing legacy snapshot. Recover the 0.1.x session first.");
                 EnsureOwned(Path.Combine(run.OutputDirectory, ".autorecord"), clip.Path);
                 var info = await ProbeAsync(clip.Path, token);
+                plan.Add(clip.Id, clip.Path, info.VideoDuration);
                 pieces.Add((clip.Path, info, info.FirstPts, info.FirstPts + info.VideoDuration));
                 continue;
             }
@@ -139,6 +148,13 @@ public sealed class MediaExporter(RecorderConfig config)
                 var info = await ProbeClosedAsync(origin, path, token);
                 if (source.End > info.VideoDuration + 0.075) throw new InvalidDataException("Source interval extends beyond the raw file.");
                 var end = Math.Min(source.End, info.VideoDuration);
+                plan.Add(source.RunId, path, end - source.Start);
+                if (!clip.IsIntro) {
+                    if (!gameplay.TryGetValue(source.RunId, out var spans)) gameplay[source.RunId] = spans = [];
+                    var limit = source.RunId == run.Id ? map.GameplayEnd ?? clip.RequestedEnd : clip.RequestedEnd;
+                    var playable = Math.Min(end - source.Start, limit - clip.Start - coverage);
+                    if (playable > 0) spans.Add((path, info.FirstPts + source.Start, info.FirstPts + source.Start + playable));
+                }
                 if (config.RemoveTelescopeSegments || origin.ExcludedIntervals.Any(r => r.Reason != "telescope")) {
                     if (!fileOffsets.TryGetValue(origin.Id, out var offsets)) {
                         fileOffsets[origin.Id] = offsets = new Dictionary<string, double>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -161,14 +177,15 @@ public sealed class MediaExporter(RecorderConfig config)
             if (Math.Abs(coverage - (clip.RequestedEnd - clip.Start)) > 0.075 + (clip.IncludeEndFrame ? pieces.Select(p => p.Info.FrameDuration).DefaultIfEmpty(0).Max() : 0))
                 throw new InvalidDataException("Source interval coverage is incomplete. Raw recordings retained.");
         }
-        if (pieces.Count == 0) throw new InvalidDataException("No successful intervals to render.");
+        var beforeBlack = plan.Durations(pieces);
         var folder = Path.Combine(run.OutputDirectory, "Completed");
         Directory.CreateDirectory(folder);
         var output = outputPath ?? CompletedPath(run, map);
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         var original = pieces.Sum(p => p.End - p.Start);
         var removedIntervals = 0;
-        var scratch = Path.Combine(run.Directory, "merge", map.Id);
+        var scratch = Path.Combine(run.Directory, "merge", persistMetadata ? map.Id : "reexport-" + Guid.NewGuid().ToString("N"));
+        EnsureOwned(run.Directory, Path.Combine(scratch, "source-coverage.json"));
         var checkpoints = new ExportCheckpoints(scratch);
         if (config.RemoveBlackFrames) {
             var cleaner = new BlackFrameCleaner(config, true);
@@ -203,11 +220,27 @@ public sealed class MediaExporter(RecorderConfig config)
                 kept.AddRange(BlackFrameCleaner.Subtract(new(piece.Start, piece.End), cuts).Select(r => (piece.Path, piece.Info, r.Start, r.End)));
             }
             pieces = kept;
-            if (pieces.Count == 0) throw new InvalidDataException("All successful frames were black. Raw recordings retained; check the OBS capture source.");
+        }
+        var visits = await plan.MeasureAsync(pieces, beforeBlack, config.FfprobePath, token);
+        var auditPath = Path.Combine(scratch, "source-coverage.json");
+        JsonFiles.Save(auditPath, visits);
+        if (visits.FirstOrDefault(v => v.KeptSeconds <= 0 || visits.Count > 1 && v.KeptFrames == 0) is { } missing)
+            throw new InvalidDataException($"No frames left from recording {missing.RunId} after exclusions or black-frame removal. All raw recordings retained.");
+        // Menu and end-card frames cannot prove a playable visit survived the filters.
+        foreach (var (owner, spans) in gameplay) {
+            if (!pieces.Any(piece => spans.Any(span => span.Path == piece.Path &&
+                Math.Min(piece.End, span.End) - Math.Max(piece.Start, span.Start) >= piece.Info.FrameDuration * .45)))
+                throw new InvalidDataException($"No gameplay frames retained for {owner}. Original recording kept.");
         }
         await RenderManyAsync(run, pieces, output, scratch, token,
-            config.RemoveBlackFrames ? progress?.Slice(0.2, 0.8) : progress, config.RemoveBlackFrames);
-        var final = (await ProbeAsync(output, token)).VideoDuration;
+            config.RemoveBlackFrames ? progress?.Slice(0.2, 0.8) : progress, config.RemoveBlackFrames,
+            visits.Count > 1 ? visits.Sum(v => v.KeptFrames) : null);
+        var rendered = await ProbeAsync(output, token);
+        var final = rendered.VideoDuration;
+        if (visits.Count == 1) visits[0] = visits[0] with { KeptFrames = rendered.VideoPackets };
+        map.SourceAudit = new(SourceAudit.Signature(map), MediaFileStamp.Read(output), visits);
+        JsonFiles.Save(auditPath, visits);
+        if (!persistMetadata) ExportCheckpoints.CleanMedia(scratch);
         return new(output, new(original, final, Math.Max(0, original - final), removedIntervals));
     }
     private static IEnumerable<VideoRange> ScanWindows(VideoRange range, double frameDuration)
@@ -220,8 +253,39 @@ public sealed class MediaExporter(RecorderConfig config)
         for (var start = range.Start; start < range.End - 0.000001; start += 30)
             yield return new(Math.Max(range.Start, start - overlap), Math.Min(start + 30 + overlap, range.End));
     }
-    public static string CompletedPath(RunManifest run, MapRecording map) => Path.Combine(run.OutputDirectory, "Completed",
-        $"{SafeName(map.Name)}_{run.Created:yyyyMMdd_HHmmss}_{map.Id[..8]}{(map.UserFinished ? "_user-ended" : "")}{(map.Partial ? "_partial" : "")}.mkv");
+    public static string CompletedPath(RunManifest run, MapRecording map, string label = "")
+    {
+        var name = System.Text.RegularExpressions.Regex.Replace(map.Name, @"\s+(Normal|BSide|CSide)$",
+            match => match.Groups[1].Value switch { "BSide" => " B面", "CSide" => " C面", _ => "" });
+        var time = map.StartedAt ?? run.Created;
+        var suffix = (map.UserFinished ? " [手动结束]" : "") + (map.Partial ? " [未完整]" : "") + label;
+        return AvailablePath(Path.Combine(run.OutputDirectory, "Completed"), $"{SafeName(name)} - {time:yyyy-MM-dd HH-mm-ss}{suffix}");
+    }
+    public static string AvailablePath(string folder, string name)
+    {
+        for (int i = 1; ; i++) {
+            var candidate = Path.Combine(folder, name + (i == 1 ? "" : $" ({i})") + ".mkv");
+            if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+        }
+    }
+    internal async Task JoinVideosAsync(List<string> paths, string destination, string scratch, bool preview)
+    {
+        var pieces = new List<(string Path, MediaInfo Info, double Start, double End)>();
+        for (int i = 0; i < paths.Count; i++) {
+            var info = await ProbeAsync(paths[i], default);
+            var start = info.FirstPts;
+            var end = start + info.VideoDuration;
+            if (!preview) pieces.Add((paths[i], info, start, end));
+            else if (info.VideoDuration <= 4) pieces.Add((paths[i], info, start, end));
+            else {
+                if (i > 0) pieces.Add((paths[i], info, start, start + 2));
+                if (i + 1 < paths.Count) pieces.Add((paths[i], info, end - 2, end));
+            }
+        }
+        Directory.CreateDirectory(scratch);
+        await RenderManyAsync(new RunManifest { Directory = scratch, OutputDirectory = Path.GetDirectoryName(Path.GetDirectoryName(destination))! },
+            pieces, destination, scratch, default);
+    }
     public async Task RenderRangesAsync(string input, IReadOnlyList<VideoRange> ranges, string output, string scratch, CancellationToken token, ProgressScope? progress = null, bool rejectBlackFrames = false)
     {
         var info = await ProbeAsync(input, token);
@@ -232,7 +296,7 @@ public sealed class MediaExporter(RecorderConfig config)
         Directory.CreateDirectory(scratch);
         await RenderManyAsync(new RunManifest { Directory = scratch }, pieces, output, scratch, token, progress, rejectBlackFrames);
     }
-    private async Task RenderManyAsync(RunManifest run, List<(string Path, MediaInfo Info, double Start, double End)> pieces, string output, string scratch, CancellationToken token, ProgressScope? progress = null, bool rejectBlackFrames = false)
+    private async Task RenderManyAsync(RunManifest run, List<(string Path, MediaInfo Info, double Start, double End)> pieces, string output, string scratch, CancellationToken token, ProgressScope? progress = null, bool rejectBlackFrames = false, long? requiredFrames = null)
     {
         var baseline = pieces[0].Info;
         if (pieces.Any(p => p.Info.Width != baseline.Width || p.Info.Height != baseline.Height || p.Info.AudioTracks != baseline.AudioTracks))
@@ -247,7 +311,8 @@ public sealed class MediaExporter(RecorderConfig config)
         var finalKey = ExportCheckpoints.Key(new { Stage = "final-v4-atomic-publish", Plan = Identity(pieces), Output = Path.GetFullPath(output),
             rejectBlackFrames, config.BlackPixelThreshold, config.BlackPictureThreshold });
         var finalReceipt = checkpoints.Read<EncodedCheckpoint>(finalKey);
-        if (finalReceipt?.Matches(output) == true && Math.Abs(finalReceipt.Info.VideoDuration - expected) <= tolerance) {
+        if (finalReceipt?.Matches(output) == true && Math.Abs(finalReceipt.Info.VideoDuration - expected) <= tolerance &&
+            finalReceipt.Info.VideoPackets > 0 && (requiredFrames == null || finalReceipt.Info.VideoPackets == requiredFrames)) {
             cache[Path.GetFullPath(output)] = new(finalReceipt.File, finalReceipt.Info);
             if (finalReceipt.Verified) { validated[Path.GetFullPath(output)] = (finalReceipt.File, rejectBlackFrames); progress?.Complete("verifying"); return; }
         }
@@ -292,7 +357,9 @@ public sealed class MediaExporter(RecorderConfig config)
         }
         // A failed retry must not overwrite an earlier completed output. Even
         // direct recovery callers publish only after the candidate was verified.
-        await VerifiedMediaPublish.MoveAsync(candidate, output, token);
+        if (requiredFrames != null && (await ProbeAsync(candidate, token)).VideoPackets != requiredFrames)
+            throw new InvalidDataException("Rendered frame count does not match the continued recordings. Raw recordings retained.");
+        await VerifiedMediaPublish.MoveAsync(candidate, output, token, overwrite: !ExportCoverage.Same(Path.GetDirectoryName(output)!, Path.Combine(run.OutputDirectory, "Completed")));
         TransferCache(candidate, output);
         checkpoints.Save(finalKey, new EncodedCheckpoint(MediaFileStamp.Read(output), await ProbeAsync(output, token), true));
     }
@@ -369,7 +436,7 @@ public sealed class MediaExporter(RecorderConfig config)
         if (!map.Completed || clips.Count == 0 || clips.Any(c => c.SavedRevision != c.Revision || c.Path == null || !File.Exists(c.Path))) throw new InvalidDataException("Map has missing successful clips. Recovery files retained.");
         var folder = Path.Combine(run.OutputDirectory, "Completed");
         Directory.CreateDirectory(folder);
-        var output = Path.Combine(folder, $"{SafeName(map.Name)}_{run.Created:yyyyMMdd_HHmmss}_{map.Id[..8]}{(map.Partial ? "_partial" : "")}.mkv");
+        var output = CompletedPath(run, map);
         if (File.Exists(output)) { await ValidateAsync(output, clips.Sum(c => c.SavedEnd - c.Start), token, 0.25 + clips.Count * 0.05); return output; }
         await JoinFilesAsync(clips.Select(c => c.Path!).ToArray(), output, Path.Combine(run.Directory, "merge", map.Id), token);
         await ValidateAsync(output, clips.Sum(c => c.SavedEnd - c.Start), token, 0.25 + clips.Count * 0.05);
@@ -460,7 +527,7 @@ public sealed class MediaExporter(RecorderConfig config)
         var invalid = Path.GetInvalidFileNameChars().Concat("<>:\"/\\|?*\r\n").ToHashSet();
         var result = new string(value.Select(c => invalid.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
         if (string.IsNullOrEmpty(result)) result = "map";
-        return result[..Math.Min(result.Length, 70)];
+        return string.Concat(result.EnumerateRunes().Take(70)).TrimEnd('.', ' ');
     }
     public static void EnsureOwned(string root, string path)
     {

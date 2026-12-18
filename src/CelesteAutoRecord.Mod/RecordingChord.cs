@@ -16,8 +16,11 @@ public sealed class RecordingChord
         return string.Join(" / ", new[] { keyboard, controller }.Where(text => text.Length > 0));
     }
     private bool held;
-    public bool Pressed(IEnumerable<Keys> keys, Func<Keys, bool> check, bool controllerHeld = false)
+    public bool Pressed(IEnumerable<Keys> keys, Func<Keys, bool> check, bool controllerHeld = false, bool inputAvailable = true)
     {
+        // Losing focus or temporarily disabling input is not a physical release.
+        // Wait for an available, released sample before accepting another press.
+        if (!inputAvailable) { held = true; return false; }
         var configured = keys.Distinct().ToArray();
         bool Down(Keys key) => key switch {
             Keys.LeftControl or Keys.RightControl => check(Keys.LeftControl) || check(Keys.RightControl),

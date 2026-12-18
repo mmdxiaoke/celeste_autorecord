@@ -21,7 +21,7 @@ internal sealed class ExportCoverage
             var id = Path.GetFileName(folder);
             if (!Guid.TryParseExact(id, "N", out _) || current?.Id == id) continue;
             var path = Path.Combine(folder, "session.json");
-            if (!File.Exists(path)) continue; // An interrupted project has no usable journal; its own files stay protected.
+            if (!File.Exists(path)) continue; // Never clean a project with no manifest.
             try { result.Runs.Add(IntervalSources.LoadRun(output, id)); }
             catch (Exception ex) when (!strict && ex is IOException or JsonException or InvalidDataException) { }
         }
@@ -35,6 +35,7 @@ internal sealed class ExportCoverage
         MediaExporter.EnsureOwned(Path.Combine(run.OutputDirectory, "Completed"), map.FinalPath);
         var file = expected ?? MediaFileStamp.Read(map.FinalPath);
         if (!file.Matches(map.FinalPath)) throw new IOException("Published video changed before coverage was recorded.");
+        if (run.Schema == 2 && map.SourceAudit?.Covers(run, map, file) != true) return;
         var proof = new VerifiedExport(run.Id, map.Id, map.FinalPath, file);
         finals.Add((run, map, proof));
         covered[(run.Id, map.Id)] = proof;
@@ -49,7 +50,7 @@ internal sealed class ExportCoverage
     {
         if (source.Sid != final.Sid || source.RouteId != final.RouteId || source.SaveSlot != final.SaveSlot) return false;
         var clips = source.SuccessfulClips.ToArray();
-        if (clips.Length == 0) return source.ManualClips.Count == 0 && source.RouteId != null && (source.Suspended || source.Exited);
+        if (clips.Length == 0 || source.PendingContinuationEntry != null || source.IncompleteEnding || source.SeparateRecording) return false;
         var finished = final.SuccessfulClips.ToArray();
         return source.ManualClips.Count == 0 && clips.All(c => c.PositionJoin?.Pending != true && finished.Any(f =>
             f.Id == c.Id && f.SourceRunId == c.SourceRunId && f.MapSessionId == c.MapSessionId &&
@@ -69,21 +70,27 @@ internal sealed class ExportCoverage
     public VerifiedExport? Proof(RunManifest run, MapRecording map) => covered.GetValueOrDefault((run.Id, map.Id));
     public bool CanClean(RunManifest source, bool manual)
     {
-        if (!source.RecordingStopped || source.Maps.Count == 0) return false;
+        if (!source.RecordingStopped || !source.Maps.Any(m => !m.IsLobby && m.Interruption != "golden")) return false;
+        foreach (var path in IntervalSources.RawPaths(source)) {
+            var key = Path.GetRelativePath(Path.Combine(source.Directory, "raw"), path);
+            if (File.Exists(path) && source.RawMedia.TryGetValue(key, out var cached) && !cached.File.Matches(path)) return false;
+        }
         foreach (var map in source.Maps) {
+            if (map.Interruption == "golden" && map.Abandoned && !map.SuccessfulClips.Any()) continue;
+            if (source.Schema == 2 && !map.HasLocalFootage(source.Id)) return false;
             if (!manual && map.ManualClips.Count > 0) return false;
             if (covered.ContainsKey((source.Id, map.Id))) continue;
-            if (map.Completed && !map.SuccessfulClips.Any() && map.ManualClips.Count == 0) continue;
             return false;
         }
         // A different unfinished route may still need these originals, even
         // when the source visit itself already has a verified final video.
         return !Runs.SelectMany(r => r.Maps.Select(m => (Run: r, Map: m))).Any(item =>
             !covered.ContainsKey((item.Run.Id, item.Map.Id)) &&
+            (item.Map.PendingContinuationEntry is { } waiting && source.Maps.Any(m => m.Sid == waiting.Sid && m.SaveSlot == waiting.SaveSlot) ||
             item.Map.SuccessfulClips.Concat(item.Map.ManualClips).Any(c =>
                 c.SourceRunId == source.Id || c.Sources.Any(s => s.RunId == source.Id) ||
                 c.Path != null && Path.GetFullPath(c.Path).StartsWith(source.Directory + Path.DirectorySeparatorChar,
-                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)));
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))));
     }
     public void Save()
     {

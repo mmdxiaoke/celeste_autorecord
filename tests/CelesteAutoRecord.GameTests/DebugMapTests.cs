@@ -49,6 +49,8 @@ internal static partial class Program
             player.StateMachine = new StateMachine(32);
             typeof(Player).GetField("level", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.SetValue(player, level);
             typeof(Entity).GetProperty(nameof(Entity.Scene))!.SetValue(player, level);
+            typeof(Entity).GetFields(BindingFlags.Instance | BindingFlags.NonPublic).Single(f => f.FieldType == typeof(ComponentList))
+                .SetValue(player, new Entity().Components);
             level.Camera = new Camera(320, 180);
             level.Tracker.Entities[typeof(Player)] = [player];
             level.Tracker.Entities[typeof(Killbox)] = [];
@@ -56,11 +58,12 @@ internal static partial class Program
         }
         var module = new AutoRecordModule {
             _Settings = new AutoRecordSettings(), _Session = new AutoRecordSession(),
-            Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 6), PathArchive = package }
+            Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 3, 1), PathArchive = package }
         };
         var tools = module.PrepareToolsAt(Path.Combine(evidence, "f6 settings"));
         var config = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(evidence, "f6 output"),
-            FfmpegPath = Path.Combine(tools, "ffmpeg.exe"), FfprobePath = Path.Combine(tools, "ffprobe.exe"), UseRespawnPositionJoin = true };
+            FfmpegPath = Path.Combine(tools, "ffmpeg.exe"), FfprobePath = Path.Combine(tools, "ffprobe.exe"), UseRespawnPositionJoin = true,
+            RemoveTelescopeSegments = true };
         var obs = new NativeFixtureObs();
         await using var recorder = new RecorderService(() => config, () => obs);
         typeof(AutoRecordModule).GetProperty(nameof(AutoRecordModule.Recorder))!.SetValue(module, recorder);
@@ -68,7 +71,11 @@ internal static partial class Program
         MapInfo Info(Level level) => (MapInfo)typeof(AutoRecordModule).GetMethod("Info", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(module, [level])!;
         async Task Ready(Func<bool> predicate)
         {
-            for (int i = 0; i < 200; i++) { if (predicate()) return; await Task.Delay(25); }
+            for (int i = 0; i < 200; i++) {
+                try { if (predicate()) return; }
+                catch (FileNotFoundException) { /* The recording can start before its first manifest is published. */ }
+                await Task.Delay(25);
+            }
             throw new TimeoutException("Native F6 adapter fixture timed out.");
         }
         var notifications = new List<string>();
@@ -153,6 +160,78 @@ internal static partial class Program
             first.Camera.Position += new Vector2(100, 0);
             Invoke("AfterUpdate", first);
             Check(!Excluding(), "Normal camera motion started a telescope exclusion.");
+
+            var guard = new TelescopeUsage();
+            bool Observe(double time) => guard.Update(first, cameraPlayer, 2, time);
+            cameraPlayer.StateMachine.State = Player.StDummy;
+            active.SetValue(lookout, true);
+            Check(Observe(0) && Observe(120), "Long intentional viewing was capped.");
+            active.SetValue(lookout, false);
+            Check(Observe(121) && Observe(122), "Return wait ended early with a far camera.");
+            Check(!Observe(121 + TelescopeUsage.ReturnLimitSeconds), "A mismatched camera held the exclusion past the return limit.");
+
+            active.SetValue(lookout, true);
+            Check(Observe(130), "Second view did not open an exclusion.");
+            active.SetValue(lookout, false);
+            Check(Observe(130.1), "Returning cuts ended before motion or restored camera.");
+            cameraPlayer.StateMachine.State = Player.StDash;
+            cameraPlayer.Position += new Vector2(3, 0);
+            Check(!Observe(130.2), "First resumed dash was still excluded behind a distant camera.");
+
+            active.SetValue(lookout, true);
+            cameraPlayer.StateMachine.State = Player.StDummy;
+            Check(Observe(140), "Third view did not open an exclusion.");
+            firstSession.Level = "hidden-return";
+            Check(!Observe(140.1) && !Observe(140.2), "Room return failed to close a stale telescope interaction.");
+            firstSession.Level = "A";
+            active.SetValue(lookout, false);
+            cameraPlayer.StateMachine.State = Player.StNormal;
+            Check(!Observe(140.3), "Releasing a stale telescope interaction opened another exclusion.");
+
+            if (type == typeof(Lookout)) {
+                static System.Collections.IEnumerable CameraTail() { yield return null; }
+                var routine = new Coroutine(CameraTail().GetEnumerator());
+                lookout.Add(routine);
+                active.SetValue(lookout, true);
+                Check(Observe(145), "Native lookout did not start an exclusion.");
+                active.SetValue(lookout, false);
+                first.Camera.Position = cameraPlayer.CameraTarget;
+                Check(Observe(145.1) && Observe(145.2), "A close camera ended the exclusion while the native routine still owned it.");
+                routine.Update(); routine.Update();
+                Check(routine.Finished && Observe(145.3) && !Observe(145.4), "Native camera return did not settle after its routine completed.");
+                lookout.Remove(routine);
+            }
+
+            if (type.DeclaringType?.GetMethod("RestoreCamera", BindingFlags.Static | BindingFlags.NonPublic) is { } restore) {
+                var savedCamera = new Vector2(20, 25);
+                active.SetValue(lookout, true);
+                Check(Observe(150), "Portable view did not start.");
+                var routine = new Coroutine((System.Collections.IEnumerator)restore.Invoke(null, [first, cameraPlayer, first.CameraLockMode, savedCamera])!);
+                cameraPlayer.Add(routine);
+                active.SetValue(lookout, false);
+                first.Camera.Position = cameraPlayer.CameraTarget;
+                Check(Observe(150.1) && Observe(150.2), "Camera distance overrode the active SpeedrunTool restore routine.");
+                first.Camera.Position = savedCamera;
+                routine.Update();
+                Check(routine.Finished && !Observe(150.3), "Finishing the actual SpeedrunTool restore ignored its saved camera position.");
+                cameraPlayer.Remove(routine);
+            }
+
+            active.SetValue(lookout, true);
+            Invoke("AfterUpdate", first);
+            var savedBefore = Count("saved");
+            active.SetValue(lookout, false);
+            firstSession.RespawnPoint = new Vector2(11, 20);
+            cameraPlayer.Position += new Vector2(3, 0);
+            Invoke("AfterUpdate", first);
+            await Ready(() => Count("saved") == savedBefore + 1);
+            var restored = JsonFiles.ReadManifest(firstManifest);
+            var newExclusion = restored.ExcludedIntervals.Last();
+            Check(!Excluding() && newExclusion.Reason == "telescope" && newExclusion.End == restored.Maps.Single().Attempts.Last().ConfirmedEnd,
+                "The first resumed gameplay update failed to end the exclusion and accept the new respawn point.");
+            firstSession.RespawnPoint = new Vector2(10, 20);
+            Invoke("AfterUpdate", first);
+            await Ready(() => Count("saved") == savedBefore + 2);
             cameraPlayer.CameraAnchorLerp = Vector2.Zero;
             first.CameraOffset = Vector2.Zero;
         }
@@ -230,7 +309,7 @@ internal static partial class Program
             !TelescopeUsage.Near(Vector2.Zero, new(0, float.PositiveInfinity), 2) &&
             !TelescopeUsage.Near(Vector2.Zero, Vector2.Zero, double.NaN) &&
             TelescopeUsage.Near(new(2, 0), Vector2.Zero, 2), "Invalid camera coordinates or tolerance boundary were accepted incorrectly.");
-        Console.WriteLine("PASS original/SpeedrunTool camera return: actual anchored target, radial tolerance, two consecutive frames and idle camera motion");
+        Console.WriteLine("PASS original/SpeedrunTool telescope return: restore routine, radial tolerance, timeout, stale room return and same-frame gameplay checkpoint");
 
         // Feed real Player.Position through the beta adapter; the respawn must
         // not resolve until its existing visible-gameplay buffer has elapsed.
@@ -319,6 +398,66 @@ internal static partial class Program
             "F6 source leaked into another save slot.");
         await recorder.StopAndWaitAsync();
         Check(obs.Directory == "original", "Native F6 bridge did not restore OBS's directory.");
+        // Exercise the real GiveUp exit callback, then a new Everest Session
+        // with no module route data, rather than only testing core MapExit.
+        SaveData.Instance.FileSlot = 9;
+        module._Session = new AutoRecordSession();
+        var returnSession = NativeSession(0, "return-room");
+        var returnLevel = NativeLevel(returnSession);
+        Invoke("Enter", returnSession, false);
+        recorder.Toggle(); await Ready(() => recorder.Status.Recording);
+        Invoke("AfterUpdate", returnLevel); await Task.Delay(30); Invoke("AfterUpdate", returnLevel);
+        var returnInfo = Info(returnLevel);
+        var returnManifest = Path.Combine(Path.GetDirectoryName(obs.Files.Last())!, "..", "session.json");
+        await Ready(() => JsonFiles.ReadManifest(returnManifest).Maps.Count == 1);
+        recorder.Submit(new(GameEventKind.ManualCheckpoint, returnInfo, RecordClock.Now));
+        await Ready(() => JsonFiles.ReadManifest(returnManifest).Maps.Single().SuccessfulClips.Any());
+        typeof(AutoRecordModule).GetMethod("Exit", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(module,
+            [returnLevel, null, LevelExit.Mode.GiveUp, returnSession, null]);
+        await Ready(() => !recorder.Status.Recording);
+        Check(JsonFiles.ReadManifest(returnManifest).Maps.Single() is { Suspended: true, Interruption: "return", Abandoned: false },
+            "Native Return to Map discarded the successful route.");
+        module._Session = new AutoRecordSession();
+        var reentrySession = NativeSession(0, "return-room"); var reentryLevel = NativeLevel(reentrySession);
+        Invoke("Enter", reentrySession, false); await Ready(() => recorder.Status.Recording);
+        Invoke("AfterUpdate", reentryLevel); await Task.Delay(30); Invoke("AfterUpdate", reentryLevel);
+        var reentryManifest = Path.Combine(Path.GetDirectoryName(obs.Files.Last())!, "..", "session.json");
+        await Ready(() => recorder.ContinuationChoices.Count == 1);
+        var returnChoice = recorder.ContinuationChoices.Single();
+        var chosen = returnChoice.Candidates.Single();
+        Check(chosen.RequiresChoice, "A new route without Everest session data silently reused older footage.");
+        recorder.ChooseContinuation(returnChoice.Id, chosen.RunId, chosen.MapId);
+        await Ready(() => JsonFiles.ReadManifest(reentryManifest).Maps.Any(m => m.PrefixClips.Count == 1));
+        Check(Info(reentryLevel).RouteId == returnInfo.RouteId, "Restored native route was not written back into the module session.");
+        typeof(AutoRecordModule).GetMethod("Exit", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(module,
+            [reentryLevel, null, LevelExit.Mode.Restart, reentrySession, null]);
+        await Ready(() => !recorder.Status.Recording);
+        Check(JsonFiles.ReadManifest(reentryManifest).Maps.Single().Abandoned, "Native chapter restart was treated as Return to Map.");
+        module._Session = new AutoRecordSession();
+        var restartSession = NativeSession(0, "return-room"); var restartLevel = NativeLevel(restartSession);
+        Invoke("Enter", restartSession, false); await Ready(() => recorder.Status.Recording);
+        Invoke("AfterUpdate", restartLevel); await Task.Delay(30); Invoke("AfterUpdate", restartLevel);
+        var restartManifest = Path.Combine(Path.GetDirectoryName(obs.Files.Last())!, "..", "session.json");
+        await Ready(() => JsonFiles.ReadManifest(restartManifest).Maps.Count == 1);
+        Check(Info(restartLevel).NewAttempt && JsonFiles.ReadManifest(restartManifest).Maps.Single().PrefixClips.Count == 0,
+            "Explicit native restart rejoined its abandoned route.");
+        var beforeGolden = obs.Files.Count;
+        var goldenExit = (LevelExit)NativeScene(typeof(LevelExit));
+        typeof(AutoRecordModule).GetMethod("Exit", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(module,
+            [restartLevel, goldenExit, LevelExit.Mode.GoldenBerryRestart, restartSession, null]);
+        module.SceneTransition(restartLevel, goldenExit);
+        var nextLoader = NativeScene(typeof(LevelLoader));
+        module.SceneTransition(goldenExit, nextLoader);
+        var fresh = NativeSession(0, "return-room"); var freshLevel = NativeLevel(fresh);
+        module._Session = new AutoRecordSession();
+        Invoke("Enter", fresh, false); module.SceneTransition(nextLoader, freshLevel);
+        Invoke("AfterUpdate", freshLevel); await Task.Delay(30); Invoke("AfterUpdate", freshLevel);
+        await Ready(() => JsonFiles.ReadManifest(restartManifest).Maps.Any(m => m.GoldenRestarts == 1));
+        Check(obs.Files.Count == beforeGolden && recorder.Status.Recording && Info(freshLevel).NewAttempt &&
+            JsonFiles.ReadManifest(restartManifest).Maps.Single().PrefixClips.Count == 0, "Native golden restart reopened capture or retained a previous route.");
+        await recorder.StopAndWaitAsync();
+        Console.WriteLine("PASS native GoldenBerryRestart across LevelExit, loader and re-entry without OBS restart");
+        Console.WriteLine("PASS native Return to Map resumes through a fresh session; explicit chapter restart remains a new attempt");
         Console.WriteLine("PASS native beta position joins after stable respawn, room/respawn judgments and F6 scene transitions, save persistence and isolation");
     }
     private sealed class NativeFixtureObs : IObsClient

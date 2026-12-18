@@ -10,13 +10,14 @@ public static class RecordClock
 
 public sealed record MapInfo(string Key, string Sid, string Name, string Spawn, bool Partial = false,
     string? RouteId = null, int SaveSlot = -2, bool Resuming = false, bool RecordingStartedMidMap = false, bool IsLobby = false,
-    string? DebugResumeFrom = null, string? RespawnPointId = null, string? Room = null, PlayerPosition? RespawnPosition = null);
+    string? DebugResumeFrom = null, string? RespawnPointId = null, string? Room = null, PlayerPosition? RespawnPosition = null, bool NewAttempt = false);
 public enum CaptureLocation { OutsideMap, GameplayMap, LobbyMap }
-public enum GameEventKind { MapStart, Checkpoint, Death, Respawn, Complete, MapExit, Collectible, Advance, Suspend, FinishRecording, DebugSuspend, RoomChange, ManualCheckpoint, PositionSample, TelescopeStart, TelescopeEnd, CompletionPending, JudgmentsPause, JudgmentsResume }
+public enum GameEventKind { MapStart, Checkpoint, Death, Respawn, Complete, MapExit, Collectible, Advance, Suspend, FinishRecording, DebugSuspend, RoomChange, ManualCheckpoint, PositionSample, TelescopeStart, TelescopeEnd, CompletionPending, JudgmentsPause, JudgmentsResume, Abandon }
 public sealed record PlayerPosition(double X, double Y, string? Room);
 public sealed record PositionSample(double Time, PlayerPosition Position);
 public sealed record GameEvent(GameEventKind Kind, MapInfo Map, double Timestamp, string? CollectibleId = null, PlayerPosition? Position = null,
-    double? LastAliveTime = null);
+    double? LastAliveTime = null, double? PanelStart = null, double? GapStart = null, double? GapEnd = null,
+    bool GoldenRestart = false);
 public sealed record Notice(string Key, double Seconds = 0, string Detail = "", bool Error = false);
 public sealed record RecorderStatus(bool Armed, bool Recording, string State, int PendingJobs = 0, ProcessingView? Processing = null);
 
@@ -46,10 +47,11 @@ public sealed class RecorderConfig
     public int DeathGuardMs { get; set; }
     public int CompletionBufferMs { get; set; } = 5000;
     public double TelescopeCameraTolerancePixels { get; set; } = 2;
-    public bool RemoveTelescopeSegments { get; set; } = true;
-    public bool CleanRawAfterExport { get; set; } = true;
+    public bool RemoveTelescopeSegments { get; set; }
+    public bool CleanRawAfterExport { get; set; }
     public bool SuspendAsDeath { get; set; } = true;
     public bool RecordMenusAndLobbies { get; set; }
+    public bool ContinuousMenus { get; set; } = true;
     public bool RemoveBlackFrames { get; set; } = true;
     public int BlackDetectionProfileVersion { get; set; } = 2;
     public double BlackPixelThreshold { get; set; } = 0.05;
@@ -127,6 +129,11 @@ public sealed class RunManifest
     public string ClockTailStatus { get; set; } = "legacy";
     public int SuppressedRoomCheckpoints { get; set; }
     public bool IncludeJudgmentFrames { get; set; }
+    public long ManifestRevision { get; set; }
+    public int RecordingProcessId { get; set; }
+    public DateTimeOffset RecordingProcessStarted { get; set; }
+    public double RecordingPostRollSeconds { get; set; } = 1;
+    public double RecordingDeathGuardSeconds { get; set; }
 }
 public sealed record ExcludedInterval(double Start, double End, string Reason = "telescope");
 public sealed class MapRecording
@@ -137,6 +144,11 @@ public sealed class MapRecording
     public string Name { get; set; } = "";
     public string? Room { get; set; }
     public bool UsesRespawnPositionJoin { get; set; }
+    public double? GameplayEnd { get; set; }
+    public bool IsLobby { get; set; }
+    public DateTimeOffset? StartedAt { get; set; }
+    public SavedClip? Intro { get; set; }
+    public int GoldenRestarts { get; set; }
     public int FailedAttempts { get; set; }
     public string? RouteId { get; set; }
     public int SaveSlot { get; set; } = -2;
@@ -153,8 +165,19 @@ public sealed class MapRecording
     public List<SavedClip> PrefixClips { get; set; } = [];
     public List<SavedClip> ManualClips { get; set; } = [];
     public HashSet<string> Collected { get; set; } = [];
+    public string Interruption { get; set; } = "";
+    public bool Abandoned { get; set; }
+    public string? PreviousRunId { get; set; }
+    public string? PreviousMapId { get; set; }
+    public List<ResumePoint> ResumePoints { get; set; } = [];
+    public MapInfo? PendingContinuationEntry { get; set; }
+    public bool SeparateRecording { get; set; }
+    public bool IncompleteEnding { get; set; }
+    public SourceAudit? SourceAudit { get; set; }
+    public bool HasLocalFootage(string runId) => Attempts.Any(a => a.Clip is { } c &&
+        c.SourceRunId == runId && c.RequestedEnd > c.Start + .001);
     [System.Text.Json.Serialization.JsonIgnore]
-    public IEnumerable<SavedClip> SuccessfulClips => PrefixClips.Concat(Attempts.Where(a => a.Clip != null).Select(a => a.Clip!));
+    public IEnumerable<SavedClip> SuccessfulClips => PrefixClips.Concat(Intro != null && PrefixClips.Count == 0 && Attempts.Any(a => a.Clip != null) ? new[] { Intro } : Array.Empty<SavedClip>()).Concat(Attempts.Where(a => a.Clip != null).Select(a => a.Clip!));
 }
 public sealed class Attempt
 {
@@ -185,6 +208,7 @@ public sealed class SavedClip
     public double SavedEnd { get; set; }
     public int Revision { get; set; }
     public int SavedRevision { get; set; }
+    public bool IsIntro { get; set; }
     public bool Manual { get; set; }
     public string? Path { get; set; }
     // Schema 2: journaled interval, never a checkpoint video export. Legacy
@@ -199,6 +223,7 @@ public sealed class SavedClip
 public sealed record SourceRange(string RunId, string FileName, double Start, double End);
 public sealed record VerifiedExport(string RunId, string MapId, string FinalPath, MediaFileStamp File);
 public sealed record ClipRequest(MapRecording Map, SavedClip Clip, double Start, double End, int Revision);
+public sealed record ResumePoint(string Spawn, string? ClipId, double End, List<string> Collected, string? SourceRunId = null);
 
 public static class JsonFiles
 {
@@ -213,8 +238,33 @@ public static class JsonFiles
     }
     public static RunManifest ReadManifest(string path)
     {
-        var run = JsonSerializer.Deserialize<RunManifest>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("Empty manifest.");
-        if (run.Schema is not (1 or 2)) throw new InvalidDataException("Unsupported manifest schema.");
-        return run;
+        for (int retry = 0; ; retry++) {
+            try {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var run = JsonSerializer.Deserialize<RunManifest>(file, Options) ?? throw new InvalidDataException("Empty manifest.");
+                if (run.Schema is not (1 or 2)) throw new InvalidDataException("Unsupported manifest schema.");
+                return run;
+            } catch (IOException ex) when (OperatingSystem.IsWindows() && retry < 4 && (ex.HResult & 0xFFFF) is 5 or 32 or 33) {
+                Thread.Sleep(10 * (retry + 1));
+            }
+        }
+    }
+    public static void SaveDurable(string path, object value)
+    {
+        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var temporary = path + ".tmp";
+        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 65536)) {
+            JsonSerializer.Serialize(file, value, value.GetType(), Options);
+            file.Flush(true);
+        }
+        for (int retry = 0; ; retry++) {
+            try {
+                if (File.Exists(path)) File.Replace(temporary, path, path + ".bak");
+                else File.Move(temporary, path);
+                break;
+            } catch (IOException ex) when (OperatingSystem.IsWindows() && retry < 4 && (ex.HResult & 0xFFFF) is 5 or 32 or 33) {
+                Thread.Sleep(10 * (retry + 1));
+            }
+        }
     }
 }

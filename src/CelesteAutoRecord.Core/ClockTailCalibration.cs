@@ -32,12 +32,16 @@ public static class ClockTailCalibration
             if (join.Selected is { } selected) join.Selected = selected with { Time = T(selected.Time) };
         }
         foreach (var map in run.Maps) {
+            for (int i = 0; i < map.ResumePoints.Count; i++) if (map.ResumePoints[i].SourceRunId == run.Id)
+                map.ResumePoints[i] = map.ResumePoints[i] with { End = T(map.ResumePoints[i].End) };
             foreach (var attempt in map.Attempts) {
                 attempt.Start = T(attempt.Start); attempt.PendingEnd = N(attempt.PendingEnd); attempt.ConfirmedEnd = N(attempt.ConfirmedEnd);
                 if (attempt.Approach is { } approach) { approach.UpdatedAt = T(approach.UpdatedAt); approach.ReachedAt = N(approach.ReachedAt); }
                 for (int i = 0; i < attempt.PendingPositions.Count; i++) attempt.PendingPositions[i] = attempt.PendingPositions[i] with { Time = T(attempt.PendingPositions[i].Time) };
                 Clip(attempt.Clip);
             }
+            map.GameplayEnd = N(map.GameplayEnd);
+            Clip(map.Intro);
             foreach (var clip in map.ManualClips) Clip(clip);
         }
         for (int i = 0; i < run.ExcludedIntervals.Count; i++) {

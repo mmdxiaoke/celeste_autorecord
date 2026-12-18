@@ -12,6 +12,7 @@ public sealed class RoomCheckpointGate(bool enabled = true)
     private double entered;
     public int Suppressed { get; private set; }
     public bool HasPending => pending.Count > 0;
+    internal IReadOnlyList<GameEvent> PendingEvents => pending;
     public IReadOnlyList<GameEvent> Push(GameEvent evt)
     {
         try { return Observe(evt); }
@@ -29,7 +30,7 @@ public sealed class RoomCheckpointGate(bool enabled = true)
         }
         if (evt.Kind is GameEventKind.Death or GameEventKind.Respawn or GameEventKind.Collectible or GameEventKind.ManualCheckpoint or
             GameEventKind.Complete or GameEventKind.CompletionPending or GameEventKind.FinishRecording or GameEventKind.Suspend or
-            GameEventKind.DebugSuspend or GameEventKind.MapExit or GameEventKind.JudgmentsPause or GameEventKind.JudgmentsResume) {
+            GameEventKind.DebugSuspend or GameEventKind.MapExit or GameEventKind.Abandon or GameEventKind.JudgmentsPause or GameEventKind.JudgmentsResume) {
             restoreRoom = null;
             ready.AddRange(Flush()); room = evt.Map.Room ?? room;
             ready.Add(evt); return ready;

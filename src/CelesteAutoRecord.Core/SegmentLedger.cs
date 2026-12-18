@@ -10,6 +10,12 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
     private double? practiceStart;
     public bool JudgmentsPaused => practiceStart.HasValue;
     public bool TelescopeActive => telescopeStart.HasValue;
+    internal double? TelescopeStarted => telescopeStart;
+    internal double? PracticeStarted => practiceStart;
+    internal void Restore(MapRecording map, double? telescope, double? practice)
+    {
+        Current = map; telescopeStart = telescope; practiceStart = practice;
+    }
     public void CloseExclusion(double time)
     {
         if (telescopeStart is { } start && time > start) run.ExcludedIntervals.Add(new(start, time));
@@ -27,10 +33,11 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
             if (Current?.Key == evt.Map.Key && !Current.Exited) return null;
             CloseAllExclusions(time);
             if (Current != null) Current.Exited = true;
-            Current = new MapRecording { Key = evt.Map.Key, Sid = evt.Map.Sid, Name = evt.Map.Name, Partial = evt.Map.Partial,
+            Current = new MapRecording { Key = evt.Map.Key, Sid = evt.Map.Sid, Name = evt.Map.Name, IsLobby = evt.Map.IsLobby, Partial = evt.Map.Partial,
                 RouteId = evt.Map.RouteId, SaveSlot = evt.Map.SaveSlot, Room = evt.Map.Room, UsesRespawnPositionJoin = useRespawnPositionJoin };
             run.Maps.Add(Current);
             StartAttempt(time, evt.Map);
+            Current.ResumePoints.Add(new(evt.Map.Spawn, null, time, [], run.Id));
             return null;
         }
         var map = Current;
@@ -86,12 +93,13 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                     StartAttempt(time, evt.Map);
                 }
                 break;
-            case GameEventKind.MapExit:
-                CloseAllExclusions(time);
-                var beforeExit = FlushPending(time);
-                map.Exited = true;
+            case GameEventKind.Abandon:
+                CloseAllExclusions(time); FlushPending(time);
+                map.Abandoned = map.Exited = true;
+                map.Interruption = "restart";
                 if (attempt != null) attempt.Alive = false;
-                return beforeExit;
+                return null;
+            case GameEventKind.MapExit:
             case GameEventKind.Suspend:
             case GameEventKind.DebugSuspend:
                 var practiceSuspended = JudgmentsPaused;
@@ -102,7 +110,8 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                 CloseAllExclusions(time);
                 map.Suspended = map.Exited = true;
                 map.DebugSuspended = evt.Kind == GameEventKind.DebugSuspend;
-                map.ResumeSpawn = evt.Map.Spawn;
+                map.ResumeSpawn = attempt?.LastCheckpoint ?? evt.Map.Spawn;
+                map.Interruption = evt.Kind == GameEventKind.DebugSuspend ? "debug" : evt.Kind == GameEventKind.Suspend ? "save" : "return";
                 if (suspendAsDeath) return suspended;
                 if (attempt != null && attempt.Alive && !practiceSuspended) {
                     attempt.PendingEnd = null;
@@ -121,6 +130,7 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                 attempt.LastCheckpoint = evt.Map.Spawn;
                 attempt.CheckpointIdentity = CheckpointIdentity(evt.Map);
                 var checkpoint = Judgment(map, attempt, time, evt.Position);
+                map.ResumePoints.Add(new(evt.Map.Spawn, attempt.Clip?.Id, attempt.Clip?.RequestedEnd ?? time, map.Collected.ToList(), run.Id));
                 if (!useRespawnPositionJoin && (evt.Map.RespawnPosition != null || evt.Map.RespawnPointId != null)) {
                     attempt.Approach = new() { UpdatedAt = time, Target = PositionJoinResolver.RespawnTarget(evt.Map, null) };
                     attempt.PendingEnd = null;
@@ -155,6 +165,10 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                 CloseAllExclusions(time);
                 map.Completed = true;
                 map.UserFinished = evt.Kind == GameEventKind.FinishRecording;
+                if (practiceFinished || attempt is not { Alive: true }) {
+                    map.IncompleteEnding = true;
+                    map.Partial = true;
+                }
                 if (practiceFinished) {
                     map.Partial = true;
                     if (attempt != null) attempt.Alive = false;
@@ -173,6 +187,7 @@ public sealed class SegmentLedger(RunManifest run, double postRollSeconds = 0, d
                 break;
             case GameEventKind.CompletionPending:
                 if (JudgmentsPaused) return null;
+                map.GameplayEnd = time;
                 // Persist the actual completion point now; the later Complete
                 // event will extend this same life to the visible ending.
                 CloseExclusion(time);

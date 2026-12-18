@@ -1,6 +1,7 @@
 using CelesteAutoRecord.Core;
 
 if (args.Length == 0 || args[0] is "help" or "--help") {
+    Console.WriteLine("CelesteAutoRecord reexport <session.json> [--previous <earlier-session.json>] [--map-id <id>] [--keep-black] [--config <config.json>]");
     Console.WriteLine("CelesteAutoRecord\n  process-job <job.json>\n  launch-job <job.json> --tools <directory>\n  remove-black <input> <output>\n  inspect <session.json>\n  recover <session.json> --config <config.json> [--recording-stopped]\n  restore-obs-directory <session.json> --config <config.json>\n  doctor --config <config.json>\nOptional: --ffmpeg <path> --ffprobe <path>");
     return 0;
 }
@@ -11,6 +12,16 @@ string? Option(string name) {
     return args[index + 1];
 }
 try {
+    if (args[0] == "library") {
+        Console.OutputEncoding = Console.InputEncoding = new System.Text.UTF8Encoding(false);
+        var lib = RecorderConfig.Load(Option("--config") ?? throw new ArgumentException("Missing config"),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..")));
+        var request = System.Text.Json.JsonSerializer.Deserialize<LibraryRequest>(Console.In.ReadToEnd(), JsonFiles.Options)
+            ?? throw new ArgumentException("Missing request");
+        var result = await RecordingLibrary.ExecuteAsync(lib, request);
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result, JsonFiles.Options));
+        return 0;
+    }
     if (args[0] == "process-job") {
         if (args.Length != 2) throw new ArgumentException("Specify job.json.");
         return await BackgroundProcessing.RunAsync(args[1], Console.WriteLine);
@@ -35,6 +46,11 @@ try {
             var run = JsonFiles.ReadManifest(args[1]);
             Console.WriteLine($"Recording {run.Id}: stopped={run.RecordingStopped}, errors={run.HadError}");
             foreach (var map in run.Maps) Console.WriteLine($"{map.Name}: completed={map.Completed}, partial={map.Partial}, suspended={map.Suspended}, successful clips={map.SuccessfulClips.Count()}, continued clips={map.PrefixClips.Count}, manual backups={map.ManualClips.Count}\n  {map.FinalPath}");
+            break;
+        case "reexport":
+            if (args.Length < 2) throw new ArgumentException("Specify session.json.");
+            if (args.Contains("--keep-black")) config.RemoveBlackFrames = false;
+            Console.WriteLine("New video saved: " + await Recovery.ReexportAsync(args[1], config, Option("--previous"), Option("--map-id")));
             break;
         case "recover":
             if (args.Length < 2) throw new ArgumentException("Specify session.json.");

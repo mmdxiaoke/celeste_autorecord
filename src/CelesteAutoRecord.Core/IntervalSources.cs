@@ -40,7 +40,7 @@ public static class IntervalSources
             .Select(p => Path.GetRelativePath(Path.Combine(run.Directory, "raw"), p)).ToList();
     }
 
-    public static async Task BindAsync(RunManifest run, MediaExporter media, CancellationToken token)
+    public static async Task BindAsync(RunManifest run, MediaExporter media, CancellationToken token, IEnumerable<SavedClip>? selectedClips = null)
     {
         if (run.PictureCalibration is { State: not "applied" }) throw new InvalidDataException("Picture calibration has not succeeded. Raw sources retained.");
         if (!run.RecordingStopped) throw new InvalidOperationException("Cannot bind a live recording.");
@@ -51,8 +51,9 @@ public static class IntervalSources
             indexed.Add((Path.GetRelativePath(Path.Combine(run.Directory, "raw"), path), cursor, cursor + info.VideoDuration, info.FrameDuration));
             cursor += info.VideoDuration;
         }
-        foreach (var clip in run.Maps.SelectMany(m => m.Attempts).Where(a => a.Clip != null).Select(a => a.Clip!)) {
+        foreach (var clip in selectedClips ?? run.Maps.SelectMany(m => m.SuccessfulClips)) {
             if (clip.SourceRunId != run.Id) continue;
+            if (indexed.Count == 0) throw new InvalidDataException("Raw recording is missing. Sources retained.");
             if (clip.RequestedEnd > cursor + 0.075) throw new InvalidDataException("Raw recording does not cover the saved interval. Sources retained.");
             var containing = indexed.FirstOrDefault(f => f.End > clip.RequestedEnd + 0.000001);
             if (containing.Frame <= 0) containing = indexed[^1];
@@ -72,6 +73,7 @@ public static class IntervalSources
         if (finalMap.FinalPath == null || !File.Exists(finalMap.FinalPath)) return;
         var coverage = ExportCoverage.Load(finalRun.OutputDirectory, finalRun, strict: false);
         coverage.Trust(finalRun, finalMap, finalFile);
+        if (coverage.Proof(finalRun, finalMap) == null) return;
         foreach (var run in coverage.Runs.Where(r => r.RecordingStopped)) foreach (var map in run.Maps) {
             if (run.Id == finalRun.Id && map.Id == finalMap.Id || !map.Completed || map.FinalPath == null) continue;
             if (ExportCoverage.PublishedProof(run, map)) coverage.Trust(run, map, map.ExportedTo!.File);

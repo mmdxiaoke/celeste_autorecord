@@ -5,12 +5,13 @@ internal static partial class Program
     private static async Task ReleaseOptions()
     {
         var defaults = new RecorderConfig();
-        Check(defaults.UseRespawnPositionJoin && defaults.CleanRawAfterExport && defaults.RemoveTelescopeSegments && defaults.PostRollSeconds == 1,
-            "Release defaults are not mode A, verified raw cleanup, telescope editing and one-second mode B extension.");
+        Check(defaults.UseRespawnPositionJoin && !defaults.CleanRawAfterExport && !defaults.RemoveTelescopeSegments && defaults.PostRollSeconds == 1,
+            "Release defaults did not retain originals and disable telescope editing in mode A.");
         foreach (var (modeA, retain) in new[] { (false, false), (true, true) }) {
             var options = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, $"release-{modeA}-{retain}"),
                 FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath,
-                UseRespawnPositionJoin = modeA, CleanRawAfterExport = !retain, RemoveTelescopeSegments = false };
+                UseRespawnPositionJoin = modeA };
+            if (!retain) options.CleanRawAfterExport = true;
             var fake = new FakeObs { Source = fixture };
             await using var service = new RecorderService(() => options, () => fake, LaunchTestJob);
             var started = NoticeTask(service, "started"); service.Toggle(Map()); await started.WaitAsync(TimeSpan.FromSeconds(10));

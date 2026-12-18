@@ -4,6 +4,11 @@ internal static partial class Program
 {
     private static async Task ClearMaterials()
     {
+        static void AttachProof(MapRecording map) {
+            var visits = map.SuccessfulClips.GroupBy(c => c.SourceRunId!).Select(g =>
+                new SourceContribution(g.Key, 1, 0, 0, 1, 60)).ToList();
+            map.SourceAudit = new(SourceAudit.Signature(map), MediaFileStamp.Read(map.FinalPath!), visits);
+        }
         (RecorderConfig Config, RunManifest Run, MapRecording Map, string Job, string Raw, string Final) Fixture(string state = "completed", RecorderConfig? shared = null)
         {
             var options = shared ?? new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "cleanup-" + Guid.NewGuid().ToString("N")),
@@ -14,6 +19,7 @@ internal static partial class Program
             var ledger = new SegmentLedger(run); Apply(ledger, GameEventKind.MapStart, 0); Apply(ledger, GameEventKind.Complete, 1);
             var map = ledger.Current!; var final = Path.Combine(run.OutputDirectory, "Completed", map.Id + ".mkv");
             Directory.CreateDirectory(Path.GetDirectoryName(final)!); File.Copy(fixture, final); map.FinalPath = final;
+            AttachProof(map);
             JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
             var job = BackgroundProcessing.Prepare(run, map, options);
             JsonFiles.Save(BackgroundProcessing.StatusPath(job), new ProcessingStatus { State = state, FinalPath = final, FinalFile = MediaFileStamp.Read(final) });
@@ -50,6 +56,10 @@ internal static partial class Program
         var changed = Fixture(); File.AppendAllText(changed.Final, "modified");
         await Retained(changed.Config, changed.Raw);
         var missing = Fixture(); File.Delete(missing.Final); await Retained(missing.Config, missing.Raw);
+        var legacy = Fixture(); legacy.Map.SourceAudit = null;
+        SaveRecoveryRun(legacy.Run); await Retained(legacy.Config, legacy.Raw);
+        var altered = Fixture(); altered.Map.Attempts.Single().Clip!.RequestedEnd += 1;
+        SaveRecoveryRun(altered.Run); await Retained(altered.Config, altered.Raw);
         var mixed = Fixture();
         var mixedFailed = Fixture("failed", mixed.Config);
         var mixedPending = Fixture("pending", mixed.Config);
@@ -73,6 +83,11 @@ internal static partial class Program
         Check(protectedResult.Files == 0 && protectedResult.RetainedRuns == 2 && File.Exists(shared.Raw) && File.Exists(borrower.Raw),
             "Manual cleanup deleted shared sources still needed by an unfinished route.");
         borrower.Map.Completed = true; borrower.Map.FinalPath = borrower.Final;
+        SaveRecoveryRun(borrower.Run);
+        Check((await MaterialCleanup.ClearAsync(shared.Config)).Files == 0 && File.Exists(shared.Raw) && File.Exists(borrower.Raw),
+            "A prefix-only final released the source recordings.");
+        borrower.Map.Attempts.Add(new Attempt { Clip = new SavedClip { SourceRunId = borrower.Run.Id, RequestedEnd = 1 } });
+        AttachProof(borrower.Map);
         JsonFiles.Save(Path.Combine(borrower.Run.Directory, "session.json"), borrower.Run);
         JsonFiles.Save(BackgroundProcessing.StatusPath(borrower.Job), new ProcessingStatus { State = "completed", FinalPath = borrower.Final, FinalFile = MediaFileStamp.Read(borrower.Final) });
         Check((await MaterialCleanup.ClearAsync(shared.Config)).Files == 2 && !File.Exists(shared.Raw) && !File.Exists(borrower.Raw),
@@ -100,6 +115,8 @@ internal static partial class Program
         var finalMap = new MapRecording { Sid = resumed.Map.Sid, RouteId = resumed.Map.RouteId, SaveSlot = resumed.Map.SaveSlot,
             Completed = true, PrefixClips = resumed.Map.SuccessfulClips.ToList(), FinalPath = Path.Combine(finalRun.OutputDirectory, "Completed", "resumed.mkv") };
         File.Copy(fixture, finalMap.FinalPath); finalRun.Maps.Add(finalMap);
+        finalMap.Attempts.Add(new Attempt { Clip = new SavedClip { SourceRunId = finalRun.Id, RequestedEnd = 1 } });
+        AttachProof(finalMap);
         JsonFiles.Save(Path.Combine(finalRun.Directory, "session.json"), finalRun);
         var finalJob = BackgroundProcessing.Prepare(finalRun, finalMap, resumed.Config);
         JsonFiles.Save(BackgroundProcessing.StatusPath(finalJob), new ProcessingStatus { State = "completed", FinalPath = finalMap.FinalPath, FinalFile = MediaFileStamp.Read(finalMap.FinalPath) });

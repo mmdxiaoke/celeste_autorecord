@@ -22,6 +22,24 @@ public sealed class AutoRecordSettings : EverestModuleSettings
     public bool SkipSavedStateRecording { get; set; }
     [SettingName("AUTORECORD_RECORD_EXCLUDED")]
     public bool RecordMenusAndLobbies { get; set; }
+    [SettingName("AUTORECORD_INTRO")]
+    public bool KeepIntro { get; set; } = true;
+    [SettingName("AUTORECORD_INTRO_LIMIT"), SettingRange(0, 120)]
+    public int IntroLimitSeconds { get; set; }
+    [SettingName("AUTORECORD_CONTINUOUS")]
+    public bool ContinuousMenus { get; set; } = true;
+    [SettingName("AUTORECORD_LOBBY_WALK")]
+    public bool KeepLobbyWalk { get; set; }
+    [SettingName("AUTORECORD_KEEP_CARD")]
+    public bool KeepCard { get; set; } = true;
+    [SettingName("AUTORECORD_STATS")]
+    public bool KeepStats { get; set; } = true;
+    [SettingName("AUTORECORD_STATS_HOLD"), SettingRange(0, 5)]
+    public int StatsHoldSeconds { get; set; } = 1;
+    [SettingName("AUTORECORD_GOLDEN")]
+    public bool ContinuousGolden { get; set; } = true;
+    [SettingIgnore]
+    public Dictionary<string, bool> LobbyOverrides { get; set; } = new();
     [SettingName("AUTORECORD_QUICK_RETURNS")]
     public bool IgnoreQuickRoomReturns { get; set; } = true;
     [SettingName("AUTORECORD_MINIMAL_DISPLAY")]

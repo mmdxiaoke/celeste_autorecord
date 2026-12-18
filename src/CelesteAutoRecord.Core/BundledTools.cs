@@ -17,7 +17,7 @@ public static class BundledTools
             var nestedWorker = name.StartsWith("runtime/", StringComparison.Ordinal) || name.StartsWith("worker/", StringComparison.Ordinal);
             if (name.Length == 0 || name.EndsWith('/') || name.Split('/').Any(p => p is "" or "." or ".." || p.Contains(':')) ||
                 (!nestedWorker && (name.Contains('/') ||
-                !(name is "ffmpeg.exe" or "ffprobe.exe" or "Configure.ps1" or "Setup.ps1" or "ProcessVideo.ps1" or "RemoveBlackFrames.ps1" || name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))))) continue;
+                !(name is "ffmpeg.exe" or "ffprobe.exe" or "Library.ps1" or "Configure.ps1" or "Setup.ps1" or "ProcessVideo.ps1" or "RemoveBlackFrames.ps1" || name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))))) continue;
             var target = Path.Combine(destination, name);
             MediaExporter.EnsureOwned(destination, target);
             if (File.Exists(target) && new FileInfo(target).Length == entry.Length) continue;

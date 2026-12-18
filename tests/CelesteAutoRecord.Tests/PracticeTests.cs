@@ -42,7 +42,7 @@ internal static partial class Program
         Check(service.Status.Recording && service.Status.Armed && File.Exists(fake.RawFile), "Ctrl+O stopped the live recording.");
         var cleanup = NoticeTask(service, "cleanup_busy"); service.CleanMaterials(); await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
         Check(service.Status.Recording && File.Exists(fake.RawFile), "Cleanup removed a live recording.");
-        var finished = NoticeTask(service, "completed_user"); service.Submit(new(GameEventKind.FinishRecording, Map(), RecordClock.Now + 1));
+        var finished = NoticeTask(service, "completed_partial"); service.Submit(new(GameEventKind.FinishRecording, Map(), RecordClock.Now + 1));
         await finished.WaitAsync(TimeSpan.FromSeconds(30));
         var stopped = NoticeTask(service, "stopped"); service.Toggle(); await stopped.WaitAsync(TimeSpan.FromSeconds(5));
         Check(!service.Status.Armed, "Ctrl+O could not disarm after rendering was queued.");

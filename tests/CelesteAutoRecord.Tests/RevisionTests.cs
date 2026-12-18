@@ -124,7 +124,7 @@ internal static partial class Program
         var complete = NoticeTask(service,"completed_partial"); service.Submit(new GameEvent(GameEventKind.Complete,Map(spawn:"C"),now+0.8));
         await complete.WaitAsync(TimeSpan.FromSeconds(30)); await service.StopAndWaitAsync();
         var after = JsonFiles.ReadManifest(journal);
-        Check(File.Exists(after.Maps[0].FinalPath) && !File.Exists(raw) && after.Maps[0].SuccessfulClips.Single().Sources.Count==1, "Completion or cleanup failed.");
+        Check(File.Exists(after.Maps[0].FinalPath) && File.Exists(raw) && after.Maps[0].SuccessfulClips.Single().Sources.Count==1, "Completion or default raw retention failed.");
         Check(fake.Splits==0 && fake.CurrentDirectory=="original", "OBS splitting/settings restoration failed.");
         lock(failures) Check(failures.Count==0,string.Join("; ",failures));
     }
@@ -152,7 +152,7 @@ internal static partial class Program
         await complete.WaitAsync(TimeSpan.FromSeconds(30)); await service.StopAndWaitAsync();
         var run=JsonFiles.ReadManifest(Path.Combine(Path.GetDirectoryName(fake.Recordings[1])!,"..","session.json"));
         Check(run.Maps.Single().PrefixClips.Count==1 && !run.Maps[0].Partial && File.Exists(run.Maps[0].FinalPath),"Service omitted earlier visit.");
-        Check(fake.Splits==0 && !File.Exists(fake.Recordings[0]) && !File.Exists(fake.Recordings[1]),"Continuation source cleanup failed.");
+        Check(fake.Splits==0 && fake.Recordings.All(File.Exists),"Default retention lost one of the continuation sources.");
     }
     private static async Task StartWhileDead()
     {

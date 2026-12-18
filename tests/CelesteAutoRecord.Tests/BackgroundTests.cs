@@ -75,7 +75,7 @@ internal static partial class Program
         Apply(ledger, GameEventKind.MapStart, 0); Apply(ledger, GameEventKind.Complete, 1);
         JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
         var withSecret = new RecorderConfig { TimingMode = "Manual", OutputDirectory = run.OutputDirectory, FfmpegPath = config.FfmpegPath,
-            FfprobePath = config.FfprobePath, ObsPassword = "do-not-copy-this-secret" };
+            FfprobePath = config.FfprobePath, CleanRawAfterExport = true, ObsPassword = "do-not-copy-this-secret" };
         var job = BackgroundProcessing.Prepare(run, ledger.Current!, withSecret);
         Check(!File.ReadAllText(job).Contains("do-not-copy-this-secret", StringComparison.Ordinal), "Job leaked OBS password.");
         using (var blocker = new FileStream(Path.Combine(run.OutputDirectory, ".autorecord", "processing.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {

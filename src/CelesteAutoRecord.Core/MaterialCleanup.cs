@@ -10,7 +10,7 @@ public sealed record CleanupResult(int Files, long Bytes, int RetainedRuns = 0);
 
 public static class MaterialCleanup
 {
-    public static async Task<CleanupResult> ClearAsync(RecorderConfig config)
+    public static async Task<CleanupResult> ClearAsync(RecorderConfig config, IReadOnlySet<string>? selected = null, bool cacheOnly = false)
     {
         var root = Path.Combine(Path.GetFullPath(config.OutputDirectory), ".autorecord");
         if (!Directory.Exists(root)) return new(0, 0);
@@ -72,11 +72,23 @@ public static class MaterialCleanup
             }
             int retained = 0;
             foreach (var run in coverage.Runs) {
+                if (selected != null && !selected.Contains(run.Id)) continue;
                 var candidates = new HashSet<string>(files.Comparer);
+                if (cacheOnly) {
+                    if (!run.RecordingStopped) { retained++; continue; }
+                    foreach (var map in run.Maps.Where(m => Guid.TryParseExact(m.Id, "N", out _))) {
+                        var folder = Path.Combine(run.Directory, "merge", map.Id, "checkpoints");
+                        MediaExporter.EnsureOwned(root, Path.Combine(folder, ".probe"));
+                        if (Directory.Exists(folder)) foreach (var file in Directory.EnumerateFiles(folder, "encoded_*.mkv"))
+                            files.Add(file);
+                    }
+                    continue;
+                }
                 AddTree(Path.Combine(run.Directory, "raw"), false, candidates);
                 AddTree(Path.Combine(run.Directory, "clips"), false, candidates);
                 AddTree(Path.Combine(run.Directory, "jobs"), true, candidates);
                 AddTree(Path.Combine(run.Directory, "merge"), true, candidates);
+                AddTree(Path.Combine(run.Directory, "recovery"), false, candidates);
                 if (candidates.Count == 0) continue;
                 if (coverage.CanClean(run, manual: true)) files.UnionWith(candidates);
                 else retained++;

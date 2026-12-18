@@ -56,7 +56,7 @@ internal static partial class Program
         var completed = NoticeTask(service, "completed_partial"); service.Submit(new(GameEventKind.Complete, Map(), now + 0.8));
         await completed.WaitAsync(TimeSpan.FromSeconds(30)); await service.StopAndWaitAsync();
         var final = JsonFiles.ReadManifest(journal).Maps.Single();
-        Check(accepted == 2 && final.SuccessfulClips.Count() == 2 && File.Exists(final.FinalPath) && !File.Exists(raw),
-            "Manual save acknowledged a dead attempt, was lost at completion, or cleanup preceded publication.");
+        Check(accepted == 2 && final.SuccessfulClips.Count() == 2 && File.Exists(final.FinalPath) && File.Exists(raw),
+            "Manual save acknowledged a dead attempt, was lost at completion, or deleted the original recording.");
     }
 }

@@ -68,6 +68,7 @@ internal static partial class Program
     private static async Task DebugServiceFlow()
     {
         var localConfig = ScopeConfig("debug-service");
+        localConfig.CleanRawAfterExport = true;
         var fake = new FakeObs { Source = fixture };
         await using var service = new RecorderService(() => localConfig, () => fake, LaunchTestJob);
         service.SetLocation(CaptureLocation.GameplayMap);

@@ -54,7 +54,7 @@ internal static partial class Program
         Check(!CompletionPictureObserver.HasPicture(xmlSession), "A map without artwork was classified as having a card.");
         var toolsModule = new AutoRecordModule { Metadata = new EverestModuleMetadata { Name = "CelesteAutoRecord", Version = new Version(1, 1, 4), PathArchive = package } };
         var tools = toolsModule.PrepareToolsAt(Path.Combine(evidence, "ending tools"));
-        foreach (var scenario in new[] { "picture-A", "picture-B", "no-picture", "skip-picture", "leave" }) {
+        foreach (var scenario in new[] { "picture-A", "picture-B", "no-picture", "skip-picture", "leave", "picture-stats" }) {
             var hasPicture = scenario != "no-picture";
             area.Meta = hasPicture ? new MapMeta { CompleteScreen = new MapMetaCompleteScreen { Atlas = "fixture/artwork" } } : null;
             var session = (Session)RuntimeHelpers.GetUninitializedObject(typeof(Session));
@@ -69,7 +69,7 @@ internal static partial class Program
             var obs = new NativeFixtureObs(); var jobs = new ConcurrentQueue<string>(); var notices = new ConcurrentQueue<Notice>();
             await using var recorder = new RecorderService(() => options, () => obs, (path, _) => jobs.Enqueue(path));
             recorder.Notification += notices.Enqueue;
-            var module = new AutoRecordModule { _Settings = new AutoRecordSettings(), _Session = new AutoRecordSession() };
+            var module = new AutoRecordModule { _Settings = new AutoRecordSettings { KeepStats = scenario == "picture-stats" }, _Session = new AutoRecordSession() };
             typeof(AutoRecordModule).GetProperty(nameof(AutoRecordModule.Recorder))!.SetValue(module, recorder);
             void Invoke(string name, params object[] args) => typeof(AutoRecordModule).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(module, args);
             CompletionTail PendingTail()
@@ -111,7 +111,24 @@ internal static partial class Program
                 module.AdvanceCompletion(ending.Started + 10);
                 Check(recorder.Status.Recording && jobs.IsEmpty, "Wall time without more rendered frames bypassed the card buffer.");
                 await Task.Delay(50); renderer.RenderPostUI();
+                if (scenario == "picture-stats") {
+                    Check(jobs.IsEmpty && recorder.Status.Recording, "Card closed before stats");
+                    await Task.Delay(60);
+                    module.SceneTransition(card, NativeScene(typeof(Overworld)));
+                    var stats = (StatisticsTail)typeof(AutoRecordModule).GetField("stats", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(module)!;
+                    stats.Running = true;
+                    var t = RecordClock.Now;
+                    stats.Draw(t); module.AdvanceCompletion(t + 5);
+                    Check(jobs.IsEmpty && recorder.Status.Recording, "Stats cut short");
+                    stats.Finished = t + 5;
+                    stats.Draw(t + 5); stats.Draw(t + 6); module.AdvanceCompletion(t + 6);
+                }
                 await Ready(() => jobs.Count == 1);
+                if (scenario == "picture-stats") {
+                    var done = JsonFiles.ReadManifest(journal);
+                    Check(done.ExcludedIntervals.Any(e => e.Reason == "card-idle") &&
+                        done.Maps.Single().SuccessfulClips.Single().RequestedEnd > baseline + 5, "Card wait or stats boundary lost");
+                }
                 renderer.RenderPostUI(); Check(uiCalls == 5 && jobs.Count == 1, "The observer replaced the original UI or finalized twice.");
                 Check(JsonFiles.ReadManifest(journal).Maps.Single().SuccessfulClips.Single().RequestedEnd >= baseline + 0.04,
                     "The visible card buffer did not enter the retained interval.");

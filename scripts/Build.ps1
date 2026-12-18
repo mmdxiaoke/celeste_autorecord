@@ -45,8 +45,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $projectRoot 'src\CelesteAutoRecord.Mod\bin\Release\net8.0\CelesteAutoRecord.dll') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $projectRoot 'mod\everest.yaml') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $projectRoot 'mod\Dialog') -Destination $stage -Recurse
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'mod\tools\Inspect-AutoRecord.ps1') -Destination (Join-Path $stage 'recovery')
     foreach ($file in @('README.md','LICENSE','THIRD_PARTY.md','docs\TESTING.md')) { Copy-Item -LiteralPath (Join-Path $projectRoot $file) -Destination $stage }
-    foreach ($scriptName in @('Configure.ps1','Setup.ps1','ProcessVideo.ps1','RemoveBlackFrames.ps1')) {
+    foreach ($scriptName in @('Configure.ps1','Library.ps1','Setup.ps1','ProcessVideo.ps1','RemoveBlackFrames.ps1')) {
         $script = Get-Content -LiteralPath (Join-Path $projectRoot ('mod\tools\' + $scriptName)) -Raw -Encoding UTF8
         [System.IO.File]::WriteAllText((Join-Path $stage ('tools\' + $scriptName)),$script,(New-Object System.Text.UTF8Encoding($true)))
     }
@@ -73,8 +74,10 @@ try {
         foreach ($file in Get-ChildItem -LiteralPath $MediaDirectory -File) {
             if ($file.Extension -eq '.dll' -or $file.Name -in @('ffmpeg.exe','ffprobe.exe')) { Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $stage 'tools') }
         }
-        $licensePath = Join-Path (Split-Path $MediaDirectory -Parent) 'LICENSE.txt'
-        if (Test-Path -LiteralPath $licensePath) { Copy-Item -LiteralPath $licensePath -Destination (Join-Path $stage 'tools\FFmpeg-LICENSE.txt') }
+        $licensePath = Join-Path $MediaDirectory 'FFmpeg-LICENSE.txt'
+        if (-not (Test-Path -LiteralPath $licensePath)) { $licensePath = Join-Path (Split-Path $MediaDirectory -Parent) 'LICENSE.txt' }
+        if (-not (Test-Path -LiteralPath $licensePath -PathType Leaf)) { throw 'Full package requires FFmpeg-LICENSE.txt in the media folder or LICENSE.txt in its parent.' }
+        Copy-Item -LiteralPath $licensePath -Destination (Join-Path $stage 'tools\FFmpeg-LICENSE.txt')
         $mediaVersion = & (Join-Path $MediaDirectory 'ffmpeg.exe') -version
         [System.IO.File]::WriteAllLines((Join-Path $stage 'tools\FFmpeg-build.txt'),$mediaVersion)
     }
@@ -92,10 +95,10 @@ try {
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file.FullName,$entryName,[System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
         }
     } finally { $archive.Dispose() }
-    Move-Item -LiteralPath $pendingPackage -Destination $package -Force
     if ($RunTests -or $RunGameTests) {
-        Run-Dotnet @('run','--no-build','--no-restore','--project','tests/CelesteAutoRecord.GameTests','-c','Release','--',$CelestePath,$projectRoot,$package)
+        Run-Dotnet @('run','--no-build','--no-restore','--project','tests/CelesteAutoRecord.GameTests','-c','Release','--',$CelestePath,$projectRoot,$pendingPackage)
     }
+    Move-Item -LiteralPath $pendingPackage -Destination $package -Force
     Write-Output "Package: $package"
     Get-FileHash -LiteralPath $package -Algorithm SHA256
 } finally { Pop-Location }

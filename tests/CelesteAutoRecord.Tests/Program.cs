@@ -15,11 +15,29 @@ internal static partial class Program
     private static string fixture = "";
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--crash-writer") return await CrashWriter(args);
         testRoot = Path.GetFullPath(Path.Combine("artifacts", "tests", Guid.NewGuid().ToString("N")));
         Directory.CreateDirectory(testRoot);
         var media = args.Length > 0 ? args[0] : Path.Combine("dist", "CelesteAutoRecord", "tools");
         config = new RecorderConfig { TimingMode = "Manual", OutputDirectory = Path.Combine(testRoot, "output"), FfmpegPath = Path.Combine(media, "ffmpeg.exe"), FfprobePath = Path.Combine(media, "ffprobe.exe"), UseRespawnPositionJoin = false };
         try {
+            if (args.Contains("--v140")) {
+                await Test("media fixture", Media);
+                await Run140();
+                return 0;
+            }
+            if (args.Contains("--cross-day")) {
+                await Test("media fixture", Media);
+                await RunCrossDayTests();
+                await Test("verified cleanup and unsafe legacy projects", ClearMaterials);
+                Console.WriteLine($"PASS: {passed} scenario groups. Evidence: {testRoot}"); return 0;
+            }
+            if (args.Contains("--recovery-only")) {
+                await Test("media fixture and frame/audio checks", Media);
+                await RunCrashContinuationTests();
+                JsonFiles.Save(Path.Combine(testRoot, "report.json"), new { PassedScenarioGroups = passed, Focus = "crash continuation", GamePlaybackTested = false });
+                Console.WriteLine($"PASS: {passed} scenario groups. Evidence: {testRoot}"); return 0;
+            }
             await Test("picture marker checksums, automatic/manual isolation, migration and last-live death boundaries", PictureTimingRules);
             await Test("verified publication retries transient Windows sharing conflicts and retains both files on persistent failure", TransientPublish);
             await Test("1.5s room returns suppress only checkpoints; death/collection interrupt and timestamps survive buffering", QuickRoomReturns);
@@ -35,6 +53,9 @@ internal static partial class Program
             await Test("ownership checks reject outside files and preserve unrelated data", Ownership);
             await Test("OBS authentication, fragmented/out-of-order replies, errors and disconnect", Protocol);
             await Test("frame-accurate export across source files, two audio tracks, no failed frames", Media);
+            await RunCrashContinuationTests();
+            await RunCrossDayTests();
+            await Run140();
             await Test("picture calibration detects real 30/60 FPS encoded markers after scaling, preserves source clocks, retries safely and excludes the header", PictureCalibrationMedia);
             await Test("automatic F6/save-quit continuation calibrates each raw file independently, joins both visits and excludes both headers", PictureContinuations);
             await Test("recording service filters quick returns, flushes on death and keeps the original OBS-mapped timestamp", QuickReturnService);
@@ -51,7 +72,7 @@ internal static partial class Program
             await Test("no OBS split or video export while playing; one completion render", JournalServiceFlow);
             await Test("manual point persists without an OBS split/export, acknowledges only accepted saves and reaches the final video", ManualServiceFlow);
             await Test("mode A telemetry avoids per-frame journal writes, resolves on respawn and cleans verified raw after completion", PositionJoinService);
-            await Test("release modes default to cleanup; explicit retention and disabled telescope editing remain effective", ReleaseOptions);
+            await Test("release modes retain originals and skip telescope editing by default; explicit cleanup still works", ReleaseOptions);
             await Test("completion baseline persists before the ending tail; both modes export the later endpoint once", CompletionEnding);
             await Test("saved-state practice freezes judgments across deaths, resumes and skips its frames/audio in both modes", PracticeRecording);
             await Test("recording toggle cannot stop a live capture; cleanup refuses it and waiting capture can disarm", ProtectedToggle);
@@ -313,6 +334,7 @@ internal static partial class Program
         public bool Active;
         public int Starts, Stops, DirectoryChanges;
         public int Splits;
+        public bool FailDirectoryRestore;
         public readonly List<string> Recordings = [];
         public string CurrentDirectory = "original";
         public string? Source, RawFile;
@@ -326,7 +348,10 @@ internal static partial class Program
                 case "GetVersion": result = new { availableRequests = new[] { "GetRecordStatus", "GetRecordDirectory", "SetRecordDirectory", "StartRecord", "StopRecord" } }; break;
                 case "GetRecordStatus": result = new { outputActive = Active, outputPaused = false, outputDuration = Active ? 100 : 0 }; break;
                 case "GetRecordDirectory": result = new { recordDirectory = CurrentDirectory }; break;
-                case "SetRecordDirectory": CurrentDirectory = JsonSerializer.SerializeToElement(data).GetProperty("recordDirectory").GetString()!; DirectoryChanges++; break;
+                case "SetRecordDirectory":
+                    var requested = JsonSerializer.SerializeToElement(data).GetProperty("recordDirectory").GetString()!;
+                    if (FailDirectoryRestore && requested == "original") throw new IOException("Simulated OBS restore failure.");
+                    CurrentDirectory = requested; DirectoryChanges++; break;
                 case "StartRecord": Starts++; Active = true; RawFile = Path.Combine(CurrentDirectory, "0.mkv"); File.Copy(Source!, RawFile); Recordings.Add(RawFile); break;
                 case "StopRecord": Stops++; Active = false; result = new { outputPath = RawFile }; break;
                 case "SplitRecordFile":

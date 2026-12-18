@@ -60,15 +60,21 @@ internal static partial class Program
         await MediaExporter.ProcessAsync(config.FfmpegPath, ["-v", "error", "-f", "lavfi", "-i",
             "testsrc2=s=1280x720:r=60:d=12,drawbox=color=black:t=fill:enable='between(t,5,5.1)'",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-threads", "2", source], default);
-        var run = ContinuedRun(source); var ledger = new SegmentLedger(run);
+        // Orphan discovery can now schedule other completed fixture maps. This queue has one live job.
+        var options = ScopeConfig("live-processing");
+        var run = RecoveryRun(options.OutputDirectory);
+        File.Copy(source, IntervalSources.RawPaths(run).Single(), true);
+        run.RecordingStopped = true;
+        var ledger = new SegmentLedger(run);
         Apply(ledger, GameEventKind.MapStart, 0); Apply(ledger, GameEventKind.Complete, 12);
         JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
-        var job = BackgroundProcessing.Prepare(run, ledger.Current!, config);
+        var job = BackgroundProcessing.Prepare(run, ledger.Current!, options);
         using var blocker = new FileStream(Path.Combine(run.OutputDirectory, ".autorecord", "processing.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var console = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var worker = BackgroundProcessing.RunAsync(job, console.Enqueue);
         await WaitFor(() => BackgroundProcessing.ReadStatus(job)?.State == "waiting");
-        await using var service = new RecorderService(() => config, launchProcessing: (_, _) => throw new Exception("Duplicated a live worker."));
+        int duplicateLaunches = 0;
+        await using var service = new RecorderService(() => options, launchProcessing: (_, _) => Interlocked.Increment(ref duplicateLaunches));
         service.ResumeProcessing();
         await WaitFor(() => service.Status.Processing?.State == "waiting");
         Check(service.Status.Processing is { RemainingSeconds: null, MapName: "Test Map" }, "Service lost queued-job identity or invented an ETA.");
@@ -90,6 +96,7 @@ internal static partial class Program
         Check(values.Zip(values.Skip(1)).All(p => p.First <= p.Second), "Job progress moved backwards across phases.");
         Check(completed is { State: "completed", Fraction: 1, EstimatedRemainingSeconds: 0 } && File.Exists(completed.FinalPath), "100% was not tied to a successfully published file.");
         Check(service.Status.Processing == null, "Service did not remove completed progress.");
+        Check(duplicateLaunches == 0, "Resume duplicated a live worker.");
         Check(console.Any(s => s.StartsWith("Progress ", StringComparison.Ordinal) && !s.StartsWith("Progress 100", StringComparison.Ordinal) && s.Contains("| ETA ", StringComparison.Ordinal)) &&
             console.Any(s => s.StartsWith("Progress 100.0%", StringComparison.Ordinal)), "Console progress was missing before completion or never reached verified 100%.");
         JsonFiles.Save(Path.Combine(testRoot, "processing-progress-evidence.json"), observed);

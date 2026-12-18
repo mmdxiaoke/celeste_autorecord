@@ -11,9 +11,9 @@ $settings = [ordered]@{
     OutputDirectory = (Join-Path $videos 'CelesteAutoRecord')
     FfmpegPath = (Join-Path $MediaDirectory 'ffmpeg.exe'); FfprobePath = (Join-Path $MediaDirectory 'ffprobe.exe')
     TimingMode = 'Automatic'; TimingProfileVersion = 2; CaptureOffsetMs = 0; SyncObsClock = $true; RespawnDelayMs = 0; RespawnTimingProfileVersion = 2; IgnoreQuickRoomReturns = $true; DeathGuardMs = 0; PostRollSeconds = 1; CompletionBufferMs = 5000
-    Crf = 18; CleanRawAfterExport = $true; RemoveBlackFrames = $true; SuspendAsDeath = $true
+    Crf = 18; CleanRawAfterExport = $false; RemoveBlackFrames = $true; SuspendAsDeath = $true
     BlackDetectionProfileVersion = 2; BlackPixelThreshold = 0.05; BlackPictureThreshold = 0.975
-    TelescopeCameraTolerancePixels = 2; RemoveTelescopeSegments = $true
+    TelescopeCameraTolerancePixels = 2; RemoveTelescopeSegments = $false
 }
 if (Test-Path -LiteralPath $ConfigPath) {
     $saved = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json

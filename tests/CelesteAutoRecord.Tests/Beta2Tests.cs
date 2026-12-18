@@ -43,18 +43,23 @@ internal static partial class Program
         Apply(ledger, GameEventKind.TelescopeEnd, 4); Apply(ledger, GameEventKind.Complete, 6);
         Check(run.ExcludedIntervals is [{ Start: 2.5, End: 4 }] && !ledger.TelescopeActive, "Duplicate telescope signals changed exclusion boundaries.");
         JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
-        var media = new MediaExporter(config); await IntervalSources.BindAsync(run, media, default);
+        var enabled = new RecorderConfig { TimingMode = "Manual", FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, RemoveTelescopeSegments = true };
+        var media = new MediaExporter(enabled); await IntervalSources.BindAsync(run, media, default);
         var output = await media.CompleteAsync(run, ledger.Current!, default);
         var pixels = await Pixels(output, "telescope-two-files");
         Check(pixels.Length / 12 == 270 && (await media.ProbeAsync(output, default)).AudioTracks == 2, "Telescope exclusion lost non-viewing frames or audio tracks.");
         for (int i = 0; i < pixels.Length; i += 12) Check(i / 12 < 150 ? pixels[i] > 150 : pixels[i + 2] > 150, "Telescope footage or a wrong raw-file offset entered the final video.");
         var next = ContinuedRun(); var imported = new MapRecording { Name = "Imported telescope", Completed = true, PrefixClips = ledger.Current!.SuccessfulClips.ToList() };
         next.Maps.Add(imported);
+        var rejected = false;
+        try { await media.CompleteAsync(next, imported, default); } catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "History alone was published without a current visit.");
+        imported.Attempts.Add(new Attempt { Clip = new SavedClip { SourceRunId = next.Id, Start = 4, RequestedEnd = 5, Revision = 1 } });
         var resumed = await media.CompleteAsync(next, imported, default);
-        Check((await Pixels(resumed, "telescope-imported")).Length / 12 == 270, "Imported clips lost their original telescope exclusions.");
+        Check((await Pixels(resumed, "telescope-imported")).Length / 12 == 270 + 60, "Imported clips lost their original telescope exclusions.");
         var keep = new RecorderConfig { TimingMode = "Manual", FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath, RemoveTelescopeSegments = false };
         var uncut = await new MediaExporter(keep).CompleteAsync(next, imported, default, Path.Combine(next.Directory, "telescope-kept.mkv"));
-        Check((await Pixels(uncut, "telescope-disabled-import")).Length / 12 == 360 && (await media.ProbeAsync(uncut, default)).AudioTracks == 2,
+        Check((await Pixels(uncut, "telescope-disabled-import")).Length / 12 == 360 + 60 && (await media.ProbeAsync(uncut, default)).AudioTracks == 2,
             "Disabled telescope editing still cut imported viewing frames or audio.");
         var interrupted = new SegmentLedger(new RunManifest());
         Apply(interrupted, GameEventKind.MapStart, 0); Apply(interrupted, GameEventKind.TelescopeStart, 1); Apply(interrupted, GameEventKind.Death, 2);

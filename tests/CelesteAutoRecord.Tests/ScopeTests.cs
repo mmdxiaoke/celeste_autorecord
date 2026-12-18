@@ -60,7 +60,7 @@ internal static partial class Program
         await WaitFor(() => service.Status.PendingJobs == 0);
         var run = JsonFiles.ReadManifest(journal); var ended = run.Maps.Single();
         Check(ended.Completed && ended.UserFinished && ended.SuccessfulClips.Count() == 1 && File.Exists(ended.FinalPath) &&
-            ended.FinalPath!.Contains("_user-ended", StringComparison.Ordinal), "User finish lost its live tail or classification.");
+            ended.FinalPath!.Contains("[手动结束]", StringComparison.Ordinal), "User finish lost its live tail or classification.");
         Check(fake.Starts == 1 && fake.Stops == 1 && service.Status.PendingJobs == 0 && service.Status.Armed && !service.Status.Recording,
             "User finish restarted an empty raw recording or queued duplicate jobs.");
         Check(notices.Count(n => n.Key == "ended") == 1 && notices.Count(n => n.Key == "merging") == 1 && !notices.Any(n => n.Error),

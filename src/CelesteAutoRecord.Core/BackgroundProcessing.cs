@@ -37,7 +37,7 @@ public sealed class ProcessingStatus
 
 public static class BackgroundProcessing
 {
-    public static string Prepare(RunManifest run, MapRecording map, RecorderConfig config)
+    public static string Prepare(RunManifest run, MapRecording map, RecorderConfig config, bool keepSources = false)
     {
         if (!run.RecordingStopped || !map.Completed) throw new InvalidOperationException("Close the completed map recording before processing.");
         var path = Path.Combine(run.Directory, "jobs", map.Id, "job.json");
@@ -45,7 +45,7 @@ public static class BackgroundProcessing
         var job = new ProcessingJob { RunId = run.Id, MapId = map.Id, OutputDirectory = run.OutputDirectory,
             Media = new RecorderConfig {
                 OutputDirectory = run.OutputDirectory, FfmpegPath = config.FfmpegPath, FfprobePath = config.FfprobePath,
-                Crf = config.Crf, CleanRawAfterExport = config.CleanRawAfterExport, RemoveBlackFrames = config.RemoveBlackFrames,
+                Crf = config.Crf, CleanRawAfterExport = !keepSources && config.CleanRawAfterExport, RemoveBlackFrames = config.RemoveBlackFrames,
                 RemoveTelescopeSegments = config.RemoveTelescopeSegments,
                 BlackPixelThreshold = config.BlackPixelThreshold, BlackPictureThreshold = config.BlackPictureThreshold
             } };
@@ -182,6 +182,10 @@ public static class BackgroundProcessing
                 var map = run.Maps.Single(m => m.Id == job.MapId);
                 var media = new MediaExporter(job.Media);
                 if (!run.RecordingStopped) throw new InvalidDataException("Recording is not closed and completed.");
+                if (map.PendingContinuationEntry != null)
+                    throw new InvalidDataException("Choose an earlier recording or a separate video in AutoRecord settings first.");
+                if (run.Schema == 2 && map.Completed && !map.HasLocalFootage(run.Id))
+                    throw new InvalidDataException("No confirmed video for this visit. Existing files retained.");
                 if (ExportCoverage.Resolve(run, map) is { } published) {
                     // Retrying an exported continuation must not re-open raw
                     // sources that were already safely deleted by its final job.
@@ -197,6 +201,10 @@ public static class BackgroundProcessing
                 }
                 if (!map.Completed) throw new InvalidDataException("Recording is not closed and completed.");
                 var destination = MediaExporter.CompletedPath(run, map);
+                if (map.FinalPath is { } prior && File.Exists(prior)) {
+                    MediaExporter.EnsureOwned(Path.Combine(run.OutputDirectory, "Completed"), prior);
+                    destination = prior;
+                }
                 lock (gate) {
                     activeStarted = RecordClock.Now; estimate = new ProgressEstimator(activeStarted);
                     status.MapName = map.Name; status.ProgressUpdated = DateTimeOffset.UtcNow;
@@ -235,8 +243,8 @@ public static class BackgroundProcessing
                     JsonFiles.Save(Path.Combine(scratch, "black-cleanup.json"), export.Cleanup);
                     progress.Update(0.97, "publishing"); SaveStatus("publishing");
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                    // Always replace only this job's deterministic final name.
-                    await VerifiedMediaPublish.MoveAsync(verified, destination, default);
+                    // Do not replace an unrelated file created while rendering.
+                    await VerifiedMediaPublish.MoveAsync(verified, destination, default, overwrite: false);
                     map.FinalPath = destination;
                     JsonFiles.Save(Path.Combine(run.Directory, "session.json"), run);
                 }

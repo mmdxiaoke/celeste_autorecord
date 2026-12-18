@@ -58,8 +58,27 @@ internal static partial class Program
         Check(oldToken.Cleaned["AUTORECORD_NOTICE_SAVED"] == "Saved: ", "Legacy brace token did not reproduce duration removal.");
         Console.WriteLine("PASS original localization failures reproduced with installed Everest");
 
+        var panelHooks = new AutoRecordModule { _Settings = new AutoRecordSettings() };
+        foreach (var method in new[] { "InstallPanels", "RemovePanels" })
+            typeof(AutoRecordModule).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(panelHooks, null);
+        Console.WriteLine("PASS native MMHOOK chapter panel attach and detach");
+        var timeline = new SelectionTimeline();
+        timeline.View(1); timeline.Leave(); timeline.View(3); timeline.Start("second", 4);
+        Check(timeline.Consume("second", 5, 0) == 3 && timeline.Consume("second", 6, 0) == null, "Selection reused or lost");
+        timeline.View(1); timeline.Start("first", 4);
+        Check(timeline.Consume("second", 5, 0) == null, "Mismatched area reused");
+        timeline.View(1); timeline.Start("first", 40);
+        Check(timeline.Consume("first", 41, 5) == 35, "Intro time limit");
+        var stats = new StatisticsTail { Running = true, Menu = 0 };
+        var sequence = AutoRecordModule.Observe(new[] {1,2}.GetEnumerator(), stats);
+        Check(sequence.MoveNext() && stats.Ready(5, 1) == null && sequence.MoveNext() && !sequence.MoveNext(), "Stats sequence");
+        stats.Draw(6);
+        Check(stats.Ready(10, 1) == null, "Wall clock counted without rendered frames");
+        stats.Draw(7);
+        Check(stats.Ready(7, 1) == 7, "Rendered hold");
+        Console.WriteLine("PASS cancelled, mismatched and limited selections, stats coroutine and final render hold");
         var keys = englishText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line[..line.IndexOf('=')]).ToArray();
-        Check(keys.Length == 89, "Expected menu/status/progress/notification keys are missing.");
+        Check(keys.Length == 114 && keys.Distinct().Count() == keys.Length, "Expected unique menu/status/progress/notification keys.");
         foreach (var language in new[] { english, chinese }) {
             Dialog.Language = language;
             foreach (var key in keys) {
@@ -101,6 +120,7 @@ internal static partial class Program
         Dialog.Language = null;
         Check(RecorderText.Get("AUTORECORD_IDLE") == "AutoRecord: OFF", "Early HUD text without a language should be safe.");
         Console.WriteLine("PASS exact reported FormatException reproduced; missing/malformed/early translations now safe");
+        TestInputContext();
         TestGameplayAdapter();
         // Earlier fallback tests deliberately leave Dialog.Language unset.
         // Native OnOff controls also use the game's ordinary on/off strings.
@@ -150,7 +170,7 @@ internal static partial class Program
                 using var source=File.OpenRead(Path.Combine(projectRoot,"mod","tools",name)); source.CopyTo(target);
             }
         }
-        var module=new AutoRecordModule { Metadata=new EverestModuleMetadata { Name="CelesteAutoRecord", Version=new Version(1,1,6), PathArchive=package } };
+        var module=new AutoRecordModule { Metadata=new EverestModuleMetadata { Name="CelesteAutoRecord", Version=new Version(1,3,1), PathArchive=package } };
         var tools=module.PrepareToolsAt(settingsRoot);
         foreach(var name in new[]{"Configure.ps1","Setup.ps1"}) Check(File.Exists(Path.Combine(tools,name)),"Production archive extraction lost "+name);
         foreach(var name in new[]{"ffmpeg.exe","ffprobe.exe"}) {
@@ -167,7 +187,7 @@ internal static partial class Program
         }
         var configPath=Path.Combine(settingsRoot,"config with spaces.json");
         var expected=new RecorderConfig { TimingMode = "Manual", OutputDirectory=Path.Combine(settingsRoot,"export folder"), ObsPort=4477, ObsPassword="fixture-private-password",
-            FfmpegPath=Path.Combine(tools,"ffmpeg.exe"), FfprobePath=Path.Combine(tools,"ffprobe.exe"), BlackPixelThreshold=0.03, BlackPictureThreshold=0.96, CaptureOffsetMs=650, SyncObsClock=false, TelescopeCameraTolerancePixels=3.5, RemoveTelescopeSegments=false, CompletionBufferMs=1250, SuspendAsDeath=false };
+            FfmpegPath=Path.Combine(tools,"ffmpeg.exe"), FfprobePath=Path.Combine(tools,"ffprobe.exe"), BlackPixelThreshold=0.03, BlackPictureThreshold=0.96, CaptureOffsetMs=650, SyncObsClock=false, TelescopeCameraTolerancePixels=3.5, RemoveTelescopeSegments=true, CleanRawAfterExport=true, CompletionBufferMs=1250, SuspendAsDeath=false };
         JsonFiles.Save(configPath,expected);
         var obsPath=Path.Combine(settingsRoot,"obs-fixture.json"); File.WriteAllText(obsPath,"{\"server_enabled\":false}");
         void RunForm(string path, string mode) {
@@ -183,11 +203,11 @@ internal static partial class Program
         var defaultsPath=Path.Combine(settingsRoot,"fresh defaults.json");
         RunForm(defaultsPath,"Save");
         var defaults=RecorderConfig.Load(defaultsPath);
-        Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000 && defaults.SuspendAsDeath && defaults.CleanRawAfterExport && defaults.RespawnDelayMs==0 && defaults.DeathGuardMs==0 && defaults.TimingMode=="Automatic" && defaults.IgnoreQuickRoomReturns,"Fresh configuration form disagrees with the new recording defaults.");
+        Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000 && defaults.SuspendAsDeath && !defaults.CleanRawAfterExport && !defaults.RemoveTelescopeSegments && defaults.RespawnDelayMs==0 && defaults.DeathGuardMs==0 && defaults.TimingMode=="Automatic" && defaults.IgnoreQuickRoomReturns,"Fresh configuration form disagrees with the new recording defaults.");
         foreach(var mode in new[]{"Construct","Save"}) RunForm(configPath,mode);
         var saved=RecorderConfig.Load(configPath);
         Check(saved.OutputDirectory==expected.OutputDirectory && saved.ObsPort==4477 && saved.ObsPassword==expected.ObsPassword &&
-            saved.RemoveBlackFrames && saved.BlackPixelThreshold==0.03 && saved.BlackPictureThreshold==0.96 && saved.CaptureOffsetMs==650 && !saved.SyncObsClock && saved.TelescopeCameraTolerancePixels==3.5 && !saved.RemoveTelescopeSegments && saved.CleanRawAfterExport && saved.CompletionBufferMs==1250 && !saved.SuspendAsDeath,"Form save lost OBS, output or advanced timing/black/sync/camera/telescope/suspension settings.");
+            saved.RemoveBlackFrames && saved.BlackPixelThreshold==0.03 && saved.BlackPictureThreshold==0.96 && saved.CaptureOffsetMs==650 && !saved.SyncObsClock && saved.TelescopeCameraTolerancePixels==3.5 && saved.RemoveTelescopeSegments && saved.CleanRawAfterExport && saved.CompletionBufferMs==1250 && !saved.SuspendAsDeath,"Form save lost OBS, output or advanced timing/black/sync/camera/telescope/suspension settings.");
         // Force a child startup failure in the extracted fixture, without ever
         // opening a window or touching the user's configuration/OBS settings.
         File.WriteAllText(Path.Combine(tools,"Configure.ps1"),"Write-Error 'fixture failure fixture-private-password'; exit 7",new System.Text.UTF8Encoding(true));
@@ -312,6 +332,26 @@ internal static partial class Program
         try {
             var modeModule = new AutoRecordModule { _Settings = settings };
             typeof(AutoRecordModule).GetProperty(nameof(AutoRecordModule.Recorder))!.SetValue(modeModule, modeRecorder);
+            var candidate = new ContinuationCandidate("run", "map", "2026-10-26 10:00 · 00:02:00", 120, false, false, 0, true);
+            typeof(RecorderService).GetField("choices", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(modeRecorder,
+                new[] { new RecorderService.ContinuationChoice("choice", "Test map", new[] { candidate }) });
+            foreach (var name in new[] { "PauseUpdate", "HUD" }) {
+                var tag = typeof(Celeste.Tags).GetField(name)!;
+                if (tag.GetValue(null) == null) tag.SetValue(null, new Monocle.BitTag("fixture-resume-" + name));
+            }
+            var recoveryMenu = new TextMenu { BatchMode = true };
+            modeModule.AddContinuationChoices(recoveryMenu);
+            Check(recoveryMenu.Items.Count == 3 && recoveryMenu.Items[0] is TextMenu.Slider recoveryOption &&
+                recoveryOption.Values.Single().Item1 == candidate.Label && !recoveryMenu.Items[1].Disabled,
+                "Native continuation selection did not expose its choices and explicit actions.");
+            foreach (var key in new[] { "resumed", "resume_choice", "resume_rollback" })
+                Check(NoticeVisibility.ShouldShow(new Notice(key), true), "Minimal display hid the continuation result or choice.");
+            typeof(RecorderService).GetField("choices", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(modeRecorder,
+                new[] { new RecorderService.ContinuationChoice("missing", "Test map", Array.Empty<ContinuationCandidate>()) });
+            var missingMenu = new TextMenu { BatchMode = true };
+            modeModule.AddContinuationChoices(missingMenu);
+            Check(missingMenu.Items.Count == 3 && missingMenu.Items[0].Disabled && missingMenu.Items[1].Disabled && !missingMenu.Items[2].Disabled,
+                "Missing history broke the continuation menu or disabled the separate export option.");
             var option = modeModule.CreateRecordingModeOption();
             Check(option.Values.Count == 2 && option.Index == 0 && !option.Disabled &&
                 option.Values[0].Item1 == RecorderText.Get("AUTORECORD_MODE_A") && option.Values[1].Item1 == RecorderText.Get("AUTORECORD_MODE_B"),
@@ -326,8 +366,8 @@ internal static partial class Program
             option.OnValueChange(0);
             Check(settings.UseRespawnPositionJoin, "Native mode selector did not restore mode A.");
             var retentionPath = Path.Combine(evidence, "retention", "config.json");
-            Check(modeModule.CreateRetentionOption(retentionPath).Index == 0, "Keep originals did not default off.");
-            JsonFiles.Save(retentionPath, new RecorderConfig { TimingMode = "Manual", SuspendAsDeath = false, ObsPassword = "fixture-retention-secret", CompletionBufferMs = 1500 });
+            Check(modeModule.CreateRetentionOption(retentionPath).Index == 1, "Keep originals did not default on.");
+            JsonFiles.Save(retentionPath, new RecorderConfig { TimingMode = "Manual", CleanRawAfterExport = true, SuspendAsDeath = false, ObsPassword = "fixture-retention-secret", CompletionBufferMs = 1500 });
             var retention = modeModule.CreateRetentionOption(retentionPath);
             retention.OnValueChange(true);
             var retained = RecorderConfig.Load(retentionPath);
@@ -379,7 +419,7 @@ internal static partial class Program
         Check(!confirm.Press("first", 11), "Reset/death/toggle did not cancel confirmation.");
         foreach (var key in new[] { "armed", "started", "ended", "stopped", "merging", "completed", "completed_partial", "completed_user", "not_recording", "resume_missing", "partial", "finish_confirm", "cleanup_deferred", "debug_suspended", "debug_resumed", "manual_hint", "manual_saved", "manual_unavailable", "recording_protected", "practice_paused", "practice_resumed", "cleanup_done", "cleanup_partial" })
             Check(NoticeVisibility.ShouldShow(new Notice(key), true), "Minimal display hid essential notice: " + key);
-        foreach (var key in new[] { "saved", "resumed", "connecting", "healthy", "configured" })
+        foreach (var key in new[] { "saved", "connecting", "healthy", "configured" })
             Check(!NoticeVisibility.ShouldShow(new Notice(key), true) && NoticeVisibility.ShouldShow(new Notice(key), false), "Minimal/full notice policy failed: " + key);
         Check(NoticeVisibility.ShouldShow(new Notice("future-warning", Error: true), true), "Minimal display hid a new error.");
         Check(NoticeVisibility.ShouldRender(new Notice("started"), true, false) &&

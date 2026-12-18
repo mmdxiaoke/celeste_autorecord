@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using System.Diagnostics;
 
 namespace CelesteAutoRecord.Core;
 
@@ -17,6 +18,65 @@ public sealed class RecorderService : IAsyncDisposable
         public bool OwnsRecording;
         public bool Stopped;
         public double LastClockSample;
+        public readonly RecoveryJournal Journal = new();
+        public FileStream? RecordingLock;
+        public readonly List<MapRecording> WaitingForSeal = [];
+        public (string Sid, int Slot, int Count, SavedClip? Intro)? Golden;
+        public MapInfo? LastMap;
+        public double LastGameTime;
+    }
+    private sealed record ContinuationDecision(string Id, Context Context, MapRecording Map, MapInfo Entry, IReadOnlyList<ContinuationCandidate> Candidates);
+    public sealed record ContinuationChoice(string Id, string MapName, IReadOnlyList<ContinuationCandidate> Candidates);
+    private readonly ContinuationCatalog continuations = new();
+    private readonly List<ContinuationDecision> decisions = [];
+    private IReadOnlyList<ContinuationChoice> choices = Array.Empty<ContinuationChoice>();
+    public IReadOnlyList<ContinuationChoice> ContinuationChoices => Volatile.Read(ref choices);
+    public string? RouteFor(string key) => current?.Ledger.Current is { } map && map.Key == key ? map.RouteId : null;
+    private void PublishChoices() => Volatile.Write(ref choices, decisions.Select(d => new ContinuationChoice(d.Id, d.Map.Name, d.Candidates)).ToArray());
+    private void AddChoice(Context ctx, MapRecording map, MapInfo entry, IReadOnlyList<ContinuationCandidate> candidates)
+    {
+        var existing = decisions.FindIndex(d => d.Context.Run.Id == ctx.Run.Id && d.Map.Id == map.Id);
+        if (existing >= 0) {
+            decisions[existing] = decisions[existing] with { Candidates = candidates };
+            PublishChoices();
+            return;
+        }
+        map.PendingContinuationEntry = entry; map.Partial = true;
+        decisions.Add(new(Guid.NewGuid().ToString("N"), ctx, map, entry, candidates));
+        PublishChoices(); Notify("resume_choice", error: true);
+    }
+    public void ChooseContinuation(string decisionId, string? runId, string? mapId) => Post(async () => {
+        var decision = decisions.SingleOrDefault(d => d.Id == decisionId);
+        if (decision == null) return;
+        if (decision.Context != current && !decision.Context.Run.RecordingStopped)
+            await ContinuationCatalog.PrepareAsync(decision.Context.Run, decision.Map, decision.Context.Config, shutdown.Token, true);
+        // A sibling map in this same recording may already have been exported by a worker.
+        using var guard = decision.Context.Run.RecordingStopped
+            ? new FileStream(Path.Combine(decision.Context.Run.OutputDirectory, ".autorecord", "processing.lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None) : null;
+        if (guard != null) {
+            var updated = IntervalSources.LoadRun(decision.Context.Run.OutputDirectory, decision.Context.Run.Id);
+            var selected = updated.Maps.Single(m => m.Id == decision.Map.Id && m.PendingContinuationEntry != null);
+            decision = decision with { Context = new Context(decision.Context.Config, updated, new DormantObs()), Map = selected };
+        }
+        if (runId != null) {
+            var candidate = decision.Candidates.Single(c => c.RunId == runId && c.MapId == mapId);
+            await ImportContinuationAsync(decision.Context, decision.Map, decision.Entry, candidate);
+        } else {
+            decision.Map.SeparateRecording = true;
+            decision.Map.RouteId = Guid.NewGuid().ToString("N");
+        }
+        decision.Map.PendingContinuationEntry = null;
+        Save(decision.Context);
+        decisions.RemoveAll(d => d.Id == decision.Id); PublishChoices();
+        guard?.Dispose();
+        if (decision.Map.Completed && decision.Context.Run.RecordingStopped) QueueComplete(decision.Context, decision.Map);
+    });
+    private async Task ImportContinuationAsync(Context ctx, MapRecording map, MapInfo entry, ContinuationCandidate candidate)
+    {
+        await ContinuationStore.ImportAsync(ctx.Run, map, entry, shutdown.Token, ctx.Config,
+            PositionJoinResolver.RespawnTarget(entry, null), candidate);
+        Notify(entry.DebugResumeFrom != null ? "debug_resumed" : candidate.Rollback ? "resume_rollback" : "resumed", map.PrefixClips.Sum(c => c.RequestedEnd - c.Start));
     }
     private readonly Func<RecorderConfig> getConfig;
     private readonly Func<IObsClient> createObs;
@@ -38,7 +98,7 @@ public sealed class RecorderService : IAsyncDisposable
     private int respawnDelayMs;
     private int completionBufferMs = 5000;
     private double telescopeCameraTolerancePixels = 2;
-    private bool removeTelescopeSegments = true;
+    private bool removeTelescopeSegments;
     public RecorderStatus Status => Volatile.Read(ref status) with { PendingJobs = Volatile.Read(ref pendingJobs), Processing = Volatile.Read(ref processing) };
     public double PostRollSeconds => current?.Config.PostRollSeconds ?? 1;
     public bool UsesRespawnPositionJoin => current?.Config.UseRespawnPositionJoin == true;
@@ -75,9 +135,10 @@ public sealed class RecorderService : IAsyncDisposable
         if (current != null && !CanCapture(config)) {
             // OnExit normally seals the map first. This protects scene changes
             // from mods that bypass the regular exit event as well.
-            if (current.Ledger.Current is { Completed: false, Exited: false } abandoned) {
-                closedMaps.Add(abandoned.Key);
-                abandoned.Exited = true;
+            if (current.Ledger.Current is { Completed: false, Exited: false } interrupted && current.LastMap is { } last) {
+                closedMaps.Add(interrupted.Key);
+                current.Ledger.Apply(new(GameEventKind.Suspend, last, current.LastGameTime), current.LastGameTime);
+                interrupted.Interruption = "return";
             }
             await CloseAsync(current);
         }
@@ -86,12 +147,21 @@ public sealed class RecorderService : IAsyncDisposable
     });
     public void Submit(GameEvent evt) => Post(async () => {
         if (current is not { } ctx) { await HandleGameAsync(evt); return; }
+        if (ctx.Ledger.Current == null || ctx.Ledger.Current.Key == evt.Map.Key) {
+            ctx.LastMap = evt.Map;
+            if (evt.Kind is GameEventKind.MapStart or GameEventKind.Checkpoint or GameEventKind.Collectible or
+                GameEventKind.ManualCheckpoint or GameEventKind.PositionSample or GameEventKind.Respawn or GameEventKind.Death or
+                GameEventKind.JudgmentsPause or GameEventKind.TelescopeStart)
+                ctx.LastGameTime = Math.Max(ctx.LastGameTime, Math.Max(0, (evt.LastAliveTime ?? evt.Timestamp) + ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0));
+        }
         var acceptedEvents = ctx.RoomCheckpoints.Push(evt);
         ctx.Run.SuppressedRoomCheckpoints = ctx.RoomCheckpoints.Suppressed;
         foreach (var accepted in acceptedEvents) await HandleGameAsync(accepted);
+        ctx.Journal.Write(ctx.Run, ctx.Ledger, ctx.LastMap, ctx.LastGameTime, ctx.RoomCheckpoints.PendingEvents,
+            ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0, ctx.RoomCheckpoints.HasPending && evt.Kind == GameEventKind.Checkpoint);
     });
     public void FinishUnmappedRecording() => Post(async () => {
-        if (current == null || current.Ledger.Current != null) { Notify("finish_unavailable", error: true); return; }
+        if (current == null || current.Ledger.Current is { Completed: false, Exited: false, IsLobby: false }) { Notify("finish_unavailable", error: true); return; }
         armed = false; stopRequested = true;
         await CloseAsync(current); Notify("stopped");
     });
@@ -133,7 +203,13 @@ public sealed class RecorderService : IAsyncDisposable
     private void Post(Func<Task> action) { if (!disposed) commands.Writer.TryWrite(action); }
     private void Notify(string key, double seconds = 0, string detail = "", bool error = false) => Notification?.Invoke(new Notice(key, seconds, detail, error));
     private void SetState(bool recording, string state) => Volatile.Write(ref status, new RecorderStatus(armed, recording, state));
-    private static void Save(Context ctx) => JsonFiles.Save(Path.Combine(ctx.Run.Directory, "session.json"), ctx.Run);
+    private static void Save(Context ctx)
+    {
+        ctx.Run.ManifestRevision++;
+        JsonFiles.SaveDurable(Path.Combine(ctx.Run.Directory, "session.json"), ctx.Run);
+        ctx.Journal.Write(ctx.Run, ctx.Ledger, ctx.LastMap, ctx.LastGameTime, ctx.RoomCheckpoints.PendingEvents,
+            ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0, true);
+    }
     private async Task CommandLoopAsync()
     {
         await foreach (var command in commands.Reader.ReadAllAsync()) {
@@ -146,15 +222,60 @@ public sealed class RecorderService : IAsyncDisposable
     }
     public void ResumeProcessing(bool retryFailed = false) => Post(() => {
         var config = getConfig();
+        if (retryFailed && current is { } live) {
+            foreach (var pending in decisions.Where(d => d.Context == live).ToArray())
+                AddChoice(live, pending.Map, pending.Entry, continuations.Find(live.Run.OutputDirectory, live.Run.Id,
+                    pending.Entry, pending.Map.UsesRespawnPositionJoin));
+        }
+        RestorePendingWork(config);
         foreach (var path in BackgroundProcessing.FindJobs(config.OutputDirectory)) {
             var state = BackgroundProcessing.ReadStatus(path);
             if (state?.State == "completed" || state?.State == "failed" && !retryFailed || processingJobs.ContainsKey(path)) continue;
-            if (!BackgroundProcessing.IsRunning(state)) launchProcessing(path, config);
+            try { if (!BackgroundProcessing.IsRunning(state)) launchProcessing(path, config); }
+            catch (Exception ex) { Notify("export_failed", detail: ex.Message, error: true); continue; }
             processingJobs[path] = RecordClock.Now;
         }
         PollProcessing();
         return Task.CompletedTask;
     });
+    private sealed class DormantObs : IObsClient
+    {
+        public event Action<Exception>? Disconnected { add { } remove { } }
+        public Task ConnectAsync(RecorderConfig config, CancellationToken token) => throw new InvalidOperationException("Closed project has no OBS connection.");
+        public Task<System.Text.Json.JsonElement> RequestAsync(string type, object? data = null, CancellationToken token = default) => throw new InvalidOperationException("Closed project has no OBS connection.");
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+    private void RestorePendingWork(RecorderConfig config)
+    {
+        var root = Path.Combine(config.OutputDirectory, ".autorecord");
+        if (!Directory.Exists(root)) return;
+        foreach (var folder in Directory.EnumerateDirectories(root, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true })) {
+            var id = Path.GetFileName(folder);
+            if (!Guid.TryParseExact(id, "N", out _)) continue;
+            try {
+                var run = ContinuationCatalog.ReadRun(config.OutputDirectory, id);
+                if (run.Id == current?.Run.Id || RecoveryJournal.Active(run)) continue;
+                foreach (var map in run.Maps.Where(m => m.PendingContinuationEntry != null && !m.Abandoned)) {
+                    var candidates = continuations.Find(config.OutputDirectory, run.Id, map.PendingContinuationEntry!, map.UsesRespawnPositionJoin);
+                    AddChoice(new Context(config, run, new DormantObs()), map, map.PendingContinuationEntry!, candidates);
+                }
+                if (!run.RecordingStopped || run.Schema != 2 ||
+                    !File.Exists(Path.Combine(run.Directory, "session.json"))) continue;
+                foreach (var map in run.Maps.Where(m => m.Completed && !m.Abandoned && m.PendingContinuationEntry == null &&
+                    m.FinalPath == null && m.ExportedTo == null && m.HasLocalFootage(run.Id) && Guid.TryParseExact(m.Id, "N", out _))) {
+                    var path = Path.Combine(run.Directory, "jobs", map.Id, "job.json");
+                    if (File.Exists(path) || File.Exists(BackgroundProcessing.StatusPath(path)) ||
+                        run.RawFiles.Count == 0) continue;
+                    // A crash after closing OBS can leave no job. Recover without inheriting a later deletion preference.
+                    var primary = IntervalSources.LoadRun(config.OutputDirectory, run.Id);
+                    if (primary.ManifestRevision == run.ManifestRevision)
+                        BackgroundProcessing.Prepare(run, map, config, keepSources: true);
+                }
+            } catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException) {
+                Notify("error", detail: ex.Message, error: true);
+            }
+        }
+    }
     private void PollProcessing()
     {
         foreach (var pair in processingJobs.ToArray()) {
@@ -162,11 +283,12 @@ public sealed class RecorderService : IAsyncDisposable
             if (state != null) lastProcessingStatus[pair.Key] = state;
             else state = lastProcessingStatus.GetValueOrDefault(pair.Key);
             if (state?.State == "completed") {
-                Notify(state.UserFinished ? "completed_user" : state.Partial ? "completed_partial" : "completed", state.FinalSeconds, state.FinalPath ?? "");
+                Notify(state.Partial ? "completed_partial" : state.UserFinished ? "completed_user" : "completed", state.FinalSeconds, state.FinalPath ?? "");
                 if (state.CleanupWarning.Length > 0) Notify("cleanup_deferred", detail: state.CleanupWarning);
                 processingJobs.Remove(pair.Key);
             } else if (state?.State == "failed") {
-                Notify("export_failed", detail: state.Error, error: true); processingJobs.Remove(pair.Key);
+                Notify(state.Error.StartsWith("No frames left from recording ", StringComparison.Ordinal) ? "source_filtered" : "export_failed",
+                    detail: state.Error, error: true); processingJobs.Remove(pair.Key);
             } else if (RecordClock.Now - pair.Value > 15 && !BackgroundProcessing.IsRunning(state)) {
                 Notify("export_failed", detail: "Background processor exited. Use Retry video processing in mod settings. Raw videos retained.", error: true);
                 processingJobs.Remove(pair.Key);
@@ -178,10 +300,15 @@ public sealed class RecorderService : IAsyncDisposable
     }
     private void QueueComplete(Context ctx, MapRecording map)
     {
+        if (map.PendingContinuationEntry != null) { Notify("resume_choice", error: true); return; }
+        if (!map.HasLocalFootage(ctx.Run.Id)) {
+            Notify(map.PrefixClips.Count > 0 ? "no_current_footage" : "no_footage", error: true);
+            return;
+        }
         Notify("merging");
         var path = BackgroundProcessing.Prepare(ctx.Run, map, ctx.Config);
-        processingJobs[path] = RecordClock.Now;
         launchProcessing(path, ctx.Config);
+        processingJobs[path] = RecordClock.Now;
         PollProcessing();
     }
     private async Task CheckVersionAsync(IObsClient obs)
@@ -218,6 +345,11 @@ public sealed class RecorderService : IAsyncDisposable
             Directory.CreateDirectory(raw);
             MediaExporter.EnsureOwned(run.Directory, Path.Combine(raw, "probe"));
             ctx = new Context(config, run, obs);
+            run.RecordingProcessId = Environment.ProcessId;
+            run.RecordingProcessStarted = Process.GetCurrentProcess().StartTime.ToUniversalTime();
+            run.RecordingPostRollSeconds = config.PostRollSeconds;
+            run.RecordingDeathGuardSeconds = config.DeathGuardMs / 1000.0;
+            ctx.RecordingLock = RecoveryJournal.TryLock(run) ?? throw new IOException("Recording project is already active.");
             run.OriginalObsDirectory = (await obs.RequestAsync("GetRecordDirectory", token: shutdown.Token)).GetProperty("recordDirectory").GetString()!;
             Save(ctx);
             if (config.TimingMode == "Automatic") {
@@ -291,6 +423,7 @@ public sealed class RecorderService : IAsyncDisposable
                 Save(ctx);
             }
             await obs.DisposeAsync();
+            ctx?.RecordingLock?.Dispose();
             current = null;
             SetState(false, "error");
             throw;
@@ -324,6 +457,8 @@ public sealed class RecorderService : IAsyncDisposable
             evt = evt with { Map = evt.Map with { Partial = true, RecordingStartedMidMap = true } };
         }
         var time = Math.Max(0, rawTime);
+        ctx.LastMap = evt.Map;
+        if (evt.Kind == GameEventKind.MapStart) ctx.LastGameTime = time;
         if (evt.Kind == GameEventKind.MapStart) ctx.RoomCheckpoints.Push(evt);
         if (evt.Kind != GameEventKind.MapStart && ctx.Ledger.Current is { } existing && (existing.Completed || existing.Exited)) return;
         if (evt.Kind == GameEventKind.MapStart && ctx.Ledger.Current?.Key == evt.Map.Key && !ctx.Ledger.Current.Exited) return;
@@ -352,14 +487,46 @@ public sealed class RecorderService : IAsyncDisposable
             if (evt.Kind == GameEventKind.Respawn && pendingJoin && previousClip?.PositionJoin?.Pending == false) resolvedJoin = previousClip;
             if (!wasPartial && map.Partial && evt.Kind == GameEventKind.Respawn) Notify("respawn_changed", error: true);
             if (evt.Kind == GameEventKind.Advance && update == null) return;
+            if (evt.Kind == GameEventKind.MapStart) {
+                var panel = evt.PanelStart + ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0;
+                var floor = ctx.Run.PictureCalibration?.HeaderEnd ?? 0;
+                if (!map.IsLobby && panel is { } begin && begin >= floor && time > begin + .001)
+                    map.Intro = new SavedClip { IsIntro = true, Start = begin, RequestedEnd = time, SourceRunId = ctx.Run.Id, MapSessionId = map.Id, Revision = 1 };
+                if (ctx.Golden is { } gold && evt.Map.NewAttempt && gold.Sid == map.Sid && gold.Slot == map.SaveSlot) {
+                    map.GoldenRestarts = gold.Count;
+                    if (gold.Intro != null) { map.Intro = gold.Intro; map.Intro.MapSessionId = map.Id; }
+                }
+                ctx.Golden = null;
+                map.StartedAt = DateTimeOffset.Now.AddSeconds(evt.Timestamp - RecordClock.Now + (map.Intro?.Start ?? time) - time);
+                if (map.GoldenRestarts > 0) ctx.Run.Maps.RemoveAll(m => m.Interruption == "golden" && m.Sid == map.Sid && m.SaveSlot == map.SaveSlot);
+            }
+            if (evt.Kind == GameEventKind.Complete && evt.GapStart is double gapStart && evt.GapEnd is double gapEnd &&
+                gapEnd > gapStart && gapEnd <= evt.Timestamp) {
+                double offset = time - evt.Timestamp;
+                if (gapStart + offset >= 0) ctx.Run.ExcludedIntervals.Add(new(gapStart + offset, gapEnd + offset, "card-idle"));
+            }
+            if (evt.Kind == GameEventKind.MapStart && !map.IsLobby && evt.Map.Resuming && !evt.Map.NewAttempt)
+                map.PendingContinuationEntry = evt.Map;
+            if (map.Completed && !map.HasLocalFootage(ctx.Run.Id)) map.Partial = true;
             Save(ctx);
         }
-        if (evt.Kind == GameEventKind.MapStart && evt.Map.Resuming) {
+        if (evt.Kind == GameEventKind.MapStart && !map.IsLobby && !evt.Map.NewAttempt) {
+            IReadOnlyList<ContinuationCandidate> candidates = [];
             try {
-                if (await ContinuationStore.ImportAsync(ctx.Run, map, evt.Map, shutdown.Token, recoveryConfig: ctx.Config, position: PositionJoinResolver.RespawnTarget(evt.Map, evt.Position))) Notify(evt.Map.DebugResumeFrom != null ? "debug_resumed" : "resumed", map.PrefixClips.Sum(c => c.RequestedEnd - c.Start));
-                else { map.Partial = true; Notify("resume_missing", error: true); }
+                candidates = continuations.Find(ctx.Run.OutputDirectory, ctx.Run.Id, evt.Map, ctx.Config.UseRespawnPositionJoin);
+                if (candidates.Count == 1 && !candidates[0].RequiresChoice) {
+                    await ImportContinuationAsync(ctx, map, evt.Map, candidates[0]);
+                    map.PendingContinuationEntry = null;
+                }
+                else if (candidates.Count > 0) AddChoice(ctx, map, evt.Map, candidates);
+                else if (evt.Map.Resuming) {
+                    if (await ContinuationStore.ImportAsync(ctx.Run, map, evt.Map, shutdown.Token, recoveryConfig: ctx.Config, position: PositionJoinResolver.RespawnTarget(evt.Map, evt.Position))) {
+                        map.PendingContinuationEntry = null;
+                        Notify(evt.Map.DebugResumeFrom != null ? "debug_resumed" : "resumed", map.PrefixClips.Sum(c => c.RequestedEnd - c.Start));
+                    } else { AddChoice(ctx, map, evt.Map, candidates); Notify("resume_missing", error: true); }
+                }
             } catch (Exception ex) {
-                map.Partial = true;
+                AddChoice(ctx, map, evt.Map, candidates);
                 ctx.Run.HadError = true;
                 Notify("resume_failed", detail: ex.Message, error: true);
             }
@@ -371,14 +538,39 @@ public sealed class RecorderService : IAsyncDisposable
             var interval = update?.Clip ?? map.Attempts.LastOrDefault()?.Clip;
             if (interval != null) Notify(evt.Kind == GameEventKind.ManualCheckpoint ? "manual_saved" : "saved", interval.RequestedEnd - interval.Start);
         }
-        if (evt.Kind is GameEventKind.Complete or GameEventKind.FinishRecording or GameEventKind.Suspend or GameEventKind.DebugSuspend or GameEventKind.MapExit) {
+        if (evt.Kind is GameEventKind.Complete or GameEventKind.FinishRecording or GameEventKind.Suspend or GameEventKind.DebugSuspend or GameEventKind.MapExit or GameEventKind.Abandon) {
             closedMaps.Add(evt.Map.Key);
+            if (evt.GoldenRestart && map.Abandoned && !map.IsLobby) {
+                // Only the intro may survive a golden death. Keep the failed time range out of the journal.
+                decisions.RemoveAll(d => d.Map == map); PublishChoices();
+                ctx.Golden = (map.Sid, map.SaveSlot, map.GoldenRestarts + 1, map.Intro);
+                map.Interruption = "golden"; map.PendingContinuationEntry = null;
+                map.Attempts.Clear(); map.PrefixClips.Clear(); map.ResumePoints.Clear(); map.Intro = null;
+                map.PreviousRunId = map.PreviousMapId = null; map.Collected.Clear();
+                ctx.Run.Maps.RemoveAll(m => m != map && m.Interruption == "golden" && m.Sid == map.Sid && m.SaveSlot == map.SaveSlot);
+                Save(ctx);
+                return;
+            }
+            if (map.IsLobby) {
+                map.Suspended = false; map.Abandoned = true; map.Completed = false; map.Interruption = "lobby";
+                Save(ctx);
+                return;
+            }
             if (map.Completed) Notify("ended");
+            if (evt.Kind == GameEventKind.Complete && ctx.Config.RecordMenusAndLobbies && ctx.Config.ContinuousMenus &&
+                getConfig().RecordMenusAndLobbies) {
+                ctx.WaitingForSeal.Add(map);
+                Notify("waiting_seal");
+                return;
+            }
             await CloseAsync(ctx);
-            if (evt.Kind is GameEventKind.Suspend or GameEventKind.DebugSuspend or GameEventKind.Complete or GameEventKind.FinishRecording) ContinuationStore.Publish(ctx.Run, map);
+            if (map.Abandoned) { decisions.RemoveAll(d => d.Map == map); PublishChoices(); }
+            if (map.Completed && map.PendingContinuationEntry == null && map.HasLocalFootage(ctx.Run.Id)) {
+                try { ContinuationStore.Publish(ctx.Run, map); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { Notify("error", detail: ex.Message, error: true); }
+            }
             if (evt.Kind == GameEventKind.DebugSuspend) Notify("debug_suspended", map.SuccessfulClips.Sum(c => c.RequestedEnd - c.Start));
-            if (map.Completed && map.SuccessfulClips.Any(c => c.RequestedEnd > c.Start)) QueueComplete(ctx, map);
-            else if (map.Completed) Notify("no_footage", error: true);
+            if (map.Completed) QueueComplete(ctx, map);
             // Only map boundaries close a raw file. Checkpoints never split it.
             if (armed && !stopRequested && getConfig().RecordMenusAndLobbies) await StartAsync(null, RecordClock.Now, false);
         }
@@ -398,6 +590,10 @@ public sealed class RecorderService : IAsyncDisposable
         try {
             foreach (var pending in ctx.RoomCheckpoints.Flush()) await HandleGameAsync(pending);
             lock (ctx.Gate) {
+                if (ctx.Ledger.Current is { Completed: false, Exited: false } open && ctx.LastMap is { } last) {
+                    ctx.Ledger.Apply(new(GameEventKind.Suspend, last, ctx.LastGameTime), ctx.LastGameTime);
+                    open.Interruption = "interrupted";
+                }
                 var time = Math.Max(0, RecordClock.Now + ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0);
                 ctx.Ledger.CloseAllExclusions(time);
                 ctx.Ledger.FlushPending(time);
@@ -466,20 +662,29 @@ public sealed class RecorderService : IAsyncDisposable
                 ctx.Run.ClockTailStatus = !state.GetProperty("outputActive").GetBoolean() ? "external_stop" : stoppedAt == null ? "no_stop_event" : ctx.Run.HadError ? "abnormal_stop" : "short_output";
                 Save(ctx);
             }
-            if (ctx.Config.CleanRawAfterExport && !ctx.Run.HadError && ctx.Run.Maps.Count == 0)
-                foreach (var path in IntervalSources.RawPaths(ctx.Run)) File.Delete(path);
+            if (ctx.Ledger.Current is { Suspended: true, Completed: false, PendingContinuationEntry: null } suspended) ContinuationStore.Publish(ctx.Run, suspended);
         } catch {
             armed = false;
             lock (ctx.Gate) { ctx.Run.HadError = true; ctx.Run.RawFiles = IntervalSources.FindRawFiles(ctx.Run); Save(ctx); }
             throw;
         } finally {
             try { await ctx.Obs.RequestAsync("SetRecordDirectory", new { recordDirectory = ctx.Run.OriginalObsDirectory }); }
+            catch (Exception ex) { Notify("restore_directory_failed", detail: ex.Message, error: true); }
             finally {
                 ctx.Stopped = true;
                 if (current == ctx) current = null;
                 await ctx.Obs.DisposeAsync();
+                ctx.RecordingLock?.Dispose();
                 SetState(false, armed ? "waiting" : "idle");
             }
+        }
+        foreach (var done in ctx.WaitingForSeal) {
+            try {
+                if (done.PendingContinuationEntry == null && done.HasLocalFootage(ctx.Run.Id))
+                    ContinuationStore.Publish(ctx.Run, done);
+            } catch (Exception ex) { Notify("error", detail: ex.Message, error: true); }
+            try { QueueComplete(ctx, done); }
+            catch (Exception ex) { Notify("error", detail: ex.Message, error: true); }
         }
     }
     private async Task FaultAsync(Context ctx, string detail)
@@ -490,6 +695,7 @@ public sealed class RecorderService : IAsyncDisposable
         armed = false;
         ctx.Stopped = true;
         await ctx.Obs.DisposeAsync();
+        ctx.RecordingLock?.Dispose();
         SetState(false, "error");
         Notify("connection_lost", detail: detail, error: true);
     }
@@ -529,6 +735,8 @@ public sealed class RecorderService : IAsyncDisposable
                                 var files = IntervalSources.FindRawFiles(ctx.Run);
                                 lock (ctx.Gate) if (!files.SequenceEqual(ctx.Run.RawFiles)) { ctx.Run.RawFiles = files; Save(ctx); }
                             }
+                            ctx.Journal.Write(ctx.Run, ctx.Ledger, ctx.LastMap, ctx.LastGameTime, ctx.RoomCheckpoints.PendingEvents,
+                                ctx.TimeOffset + ctx.Config.EffectiveCaptureOffsetMs / 1000.0);
                         } catch (Exception ex) { await FaultAsync(ctx, ex.Message); }
                     } finally { Interlocked.Exchange(ref monitorQueued, 0); }
                 });
