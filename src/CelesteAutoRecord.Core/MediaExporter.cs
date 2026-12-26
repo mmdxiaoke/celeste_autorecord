@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace CelesteAutoRecord.Core;
 
-public sealed record MediaInfo(double FirstPts, double VideoDuration, int Width, int Height, int AudioTracks, double FrameDuration = 1.0 / 60, double? DecodeDuration = null, long VideoPackets = 0);
+public sealed record MediaInfo(double FirstPts, double VideoDuration, int Width, int Height, int AudioTracks, double FrameDuration = 1.0 / 60, double? DecodeDuration = null, long VideoPackets = 0, bool AllAudioMono = false);
 public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = true)
 {
     private readonly Dictionary<string, CachedMediaInfo> cache = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -51,10 +51,11 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
                 decodeEnd = Math.Max(decodeEnd, dts + (duration > 0 ? duration : 1 / fps));
         }
         if (!double.IsFinite(first) || end <= first) throw new InvalidDataException("Empty video: " + path);
-        var audioJson = await ProcessAsync(config.FfprobePath, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", path], token);
+        var audioJson = await ProcessAsync(config.FfprobePath, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index,channels", "-of", "json", path], token);
         using var audio = JsonDocument.Parse(audioJson);
         var info = new MediaInfo(first, end - first, stream.GetProperty("width").GetInt32(), stream.GetProperty("height").GetInt32(), audio.RootElement.GetProperty("streams").GetArrayLength(), 1 / fps,
-            double.IsFinite(decodeEnd) && decodeEnd > first ? decodeEnd - first : null, doc.RootElement.GetProperty("packets").GetArrayLength());
+            double.IsFinite(decodeEnd) && decodeEnd > first ? decodeEnd - first : null, doc.RootElement.GetProperty("packets").GetArrayLength(),
+            audio.RootElement.GetProperty("streams").EnumerateArray().All(a => a.TryGetProperty("channels", out var channels) && channels.GetInt32() == 1));
         if (stamp != MediaFileStamp.Read(path)) throw new IOException("Recording changed while being inspected.");
         cache[path] = new(stamp, info);
         return info;
@@ -85,22 +86,26 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
     public async Task<string> ExportAsync(RunManifest run, ClipRequest request, IReadOnlyList<string> rawFiles, CancellationToken token)
     {
         var pieces = new List<(string Path, MediaInfo Info, double Start, double End)>();
+        var inputs = new List<(string, MediaInfo)>();
+        var audio = new AudioTimeline();
         double cursor = 0;
         foreach (var path in rawFiles) {
             EnsureOwned(Path.Combine(run.Directory, "raw"), path);
             var info = await ProbeAsync(path, token);
+            inputs.Add((path, info));
             var start = Math.Max(request.Start, cursor);
             var end = Math.Min(request.End, cursor + info.VideoDuration);
             if (end > start + 0.001) pieces.Add((path, info, info.FirstPts + start - cursor, info.FirstPts + end - cursor));
             cursor += info.VideoDuration;
-            if (cursor >= request.End - 0.002) break;
+            if (cursor >= request.End - 0.002 && run.PictureCalibration?.AudioTrackLags.Count is not > 0) break;
         }
         if (cursor < request.End - 0.075 || pieces.Count == 0) throw new InvalidDataException($"Source coverage missing: need {request.End:F3}s, have {cursor:F3}s. Raw recordings retained.");
         var folder = request.Clip.Manual ? Path.Combine(run.OutputDirectory, "Manual") : Path.Combine(run.Directory, "clips");
         Directory.CreateDirectory(folder);
         var name = $"{SafeName(request.Map.Name)}_{request.Map.Id[..8]}_{request.Clip.Id[..8]}_r{request.Revision}.mkv";
         var output = Path.Combine(folder, name);
-        await RenderPiecesAsync(run, pieces, output, token);
+        audio.Add(run, inputs);
+        await RenderPiecesAsync(run, pieces, output, token, audio: audio);
         return output;
     }
     public async Task<string> CompleteAsync(RunManifest run, MapRecording map, CancellationToken token, string? outputPath = null, ProgressScope? progress = null)
@@ -109,6 +114,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
     {
         var pieces = new List<(string Path, MediaInfo Info, double Start, double End)>();
         var origins = new Dictionary<string, RunManifest> { [run.Id] = run };
+        var audio = new AudioTimeline();
         var gameplay = new Dictionary<string, List<(string Path, double Start, double End)>>();
         var bound = new HashSet<string>();
         var fileOffsets = new Dictionary<string, Dictionary<string, double>>();
@@ -155,14 +161,19 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
                     var playable = Math.Min(end - source.Start, limit - clip.Start - coverage);
                     if (playable > 0) spans.Add((path, info.FirstPts + source.Start, info.FirstPts + source.Start + playable));
                 }
-                if (config.RemoveTelescopeSegments || origin.ExcludedIntervals.Any(r => r.Reason != "telescope")) {
+                if (config.RemoveTelescopeSegments || origin.ExcludedIntervals.Any(r => r.Reason != "telescope") ||
+                    origin.PictureCalibration?.AudioTrackLags.Count > 0) {
                     if (!fileOffsets.TryGetValue(origin.Id, out var offsets)) {
                         fileOffsets[origin.Id] = offsets = new Dictionary<string, double>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
                         double cursor = 0;
+                        var inputs = new List<(string, MediaInfo)>();
                         foreach (var raw in IntervalSources.RawPaths(origin)) {
                             offsets[Path.GetFullPath(raw)] = cursor;
-                            cursor += (await ProbeClosedAsync(origin, raw, token)).VideoDuration;
+                            var rawInfo = await ProbeClosedAsync(origin, raw, token);
+                            inputs.Add((raw, rawInfo));
+                            cursor += rawInfo.VideoDuration;
                         }
+                        audio.Add(origin, inputs);
                     }
                     var offset = offsets[Path.GetFullPath(path)];
                     if (origin.ExcludedIntervals.Any(r => !double.IsFinite(r.Start) || !double.IsFinite(r.End) || r.End < r.Start))
@@ -234,7 +245,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         }
         await RenderManyAsync(run, pieces, output, scratch, token,
             config.RemoveBlackFrames ? progress?.Slice(0.2, 0.8) : progress, config.RemoveBlackFrames,
-            visits.Count > 1 ? visits.Sum(v => v.KeptFrames) : null);
+            visits.Count > 1 ? visits.Sum(v => v.KeptFrames) : null, audio);
         var rendered = await ProbeAsync(output, token);
         var final = rendered.VideoDuration;
         if (visits.Count == 1) visits[0] = visits[0] with { KeptFrames = rendered.VideoPackets };
@@ -296,7 +307,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         Directory.CreateDirectory(scratch);
         await RenderManyAsync(new RunManifest { Directory = scratch }, pieces, output, scratch, token, progress, rejectBlackFrames);
     }
-    private async Task RenderManyAsync(RunManifest run, List<(string Path, MediaInfo Info, double Start, double End)> pieces, string output, string scratch, CancellationToken token, ProgressScope? progress = null, bool rejectBlackFrames = false, long? requiredFrames = null)
+    private async Task RenderManyAsync(RunManifest run, List<(string Path, MediaInfo Info, double Start, double End)> pieces, string output, string scratch, CancellationToken token, ProgressScope? progress = null, bool rejectBlackFrames = false, long? requiredFrames = null, AudioTimeline? audio = null)
     {
         var baseline = pieces[0].Info;
         if (pieces.Any(p => p.Info.Width != baseline.Width || p.Info.Height != baseline.Height || p.Info.AudioTracks != baseline.AudioTracks))
@@ -305,8 +316,9 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         var tolerance = 0.15 + pieces.Count / 60.0;
         var checkpoints = new ExportCheckpoints(scratch);
         object Identity(IEnumerable<(string Path, MediaInfo Info, double Start, double End)> group) => new {
-            Pipeline = "render-v3-video-clock", Tool = ExportCheckpoints.Tool(config.FfmpegPath), config.Crf,
-            Pieces = group.Select(p => new { Source = ExportCheckpoints.Source(p.Path), p.Info, p.Start, p.End }).ToArray()
+            Pipeline = "render-v4-audio-sync", Tool = ExportCheckpoints.Tool(config.FfmpegPath), config.Crf,
+            Pieces = group.Select(p => new { Source = ExportCheckpoints.Source(p.Path), p.Info, p.Start, p.End,
+                Audio = audio?.Identity(p.Path, p.Start, p.End, p.Info.AudioTracks) }).ToArray()
         };
         var finalKey = ExportCheckpoints.Key(new { Stage = "final-v4-atomic-publish", Plan = Identity(pieces), Output = Path.GetFullPath(output),
             rejectBlackFrames, config.BlackPixelThreshold, config.BlackPictureThreshold });
@@ -337,7 +349,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
                     cache[Path.GetFullPath(path)] = new(receipt.File, receipt.Info); scope?.Complete("encoding");
                 } else {
                     if (File.Exists(path)) File.Delete(path);
-                    await RenderPiecesAsync(run, group.ToList(), path, token, scope, verifyOutput: false, pcmAudio: pcm);
+                    await RenderPiecesAsync(run, group.ToList(), path, token, scope, verifyOutput: false, pcmAudio: pcm, audio: audio);
                     var info = await ProbeAsync(path, token);
                     checkpoints.Save(key, new EncodedCheckpoint(MediaFileStamp.Read(path), info));
                 }
@@ -363,6 +375,10 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         TransferCache(candidate, output);
         checkpoints.Save(finalKey, new EncodedCheckpoint(MediaFileStamp.Read(output), await ProbeAsync(output, token), true));
     }
+    // The bundled AAC encoder can stall at 192 kb/s on mono tracks with short
+    // transients separated by silence. Keep the stereo bitrate unchanged.
+    private static string AudioBitrate(MediaInfo info) => info.AllAudioMono ? "128k" : "192k";
+
     private async Task JoinEncodedBatchesAsync(IReadOnlyList<string> sources, string output, string scratch, CancellationToken token, ProgressScope? progress)
     {
         // Video frames have already been encoded once. PCM intermediates avoid
@@ -384,11 +400,11 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
             // boundary gaps/overlaps, then feed AAC a strict sample-count clock.
             await FfmpegAsync(config.FfmpegPath, ["-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-n", "-f", "concat", "-safe", "0", "-i", list,
                 "-map", "0", "-c:v", "copy", "-af", "aresample=48000:async=1:min_hard_comp=0.001:first_pts=0,asetpts=N/SR/TB",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-threads", "2", temporary], token, expected, progress, "joining");
+                "-c:a", "aac", "-b:a", AudioBitrate(await ProbeAsync(sources[0], token)), "-ar", "48000", "-threads", "2", temporary], token, expected, progress, "joining");
             File.Move(temporary, output, true);
         } finally { if (File.Exists(temporary)) File.Delete(temporary); File.Delete(list); }
     }
-    private async Task RenderPiecesAsync(RunManifest run, List<(string Path, MediaInfo Info, double Start, double End)> pieces, string output, CancellationToken token, ProgressScope? progress = null, bool verifyOutput = true, bool pcmAudio = false)
+    private async Task RenderPiecesAsync(RunManifest run, List<(string Path, MediaInfo Info, double Start, double End)> pieces, string output, CancellationToken token, ProgressScope? progress = null, bool verifyOutput = true, bool pcmAudio = false, AudioTimeline? audio = null)
     {
         var baseline = pieces[0].Info;
         if (pieces.Any(p => p.Info.Width != baseline.Width || p.Info.Height != baseline.Height || p.Info.AudioTracks != baseline.AudioTracks)) throw new InvalidDataException("OBS video/audio settings changed during recording.");
@@ -400,13 +416,28 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         var filters = new List<string>();
         var concatInputs = "";
         var concatTracks = Math.Max(1, baseline.AudioTracks);
+        audio ??= new AudioTimeline();
+        int nextInput = pieces.Count;
         for (int i = 0; i < pieces.Count; i++) {
             var piece = pieces[i];
             filters.Add($"[{i}:v:0]trim=start={Number(piece.Start)}:end={Number(piece.End)},setpts=PTS-STARTPTS[v{i}]");
             concatInputs += $"[v{i}]";
             for (int a = 0; a < baseline.AudioTracks; a++) {
-                var duration = Number(piece.End - piece.Start);
-                filters.Add($"[{i}:a:{a}]atrim=start={Number(piece.Start)}:end={Number(piece.End)},asetpts=PTS-STARTPTS,aresample=48000,apad=whole_dur={duration},atrim=duration={duration}[a{i}_{a}]");
+                var slices = audio.Resolve(piece.Path, piece.Start, piece.End, a);
+                var labels = "";
+                for (int j = 0; j < slices.Length; j++) {
+                    var slice = slices[j];
+                    int input = i;
+                    if (!ExportCoverage.Same(slice.Path, piece.Path)) {
+                        input = nextInput++;
+                        args.AddRange(["-seek_timestamp", "1", "-ss", Number(Math.Max(0, slice.Start - 1)), "-threads", "1", "-i", slice.Path]);
+                    }
+                    var label = slices.Length == 1 ? $"[a{i}_{a}]" : $"[a{i}_{a}_{j}]";
+                    var duration = Number(slice.End - slice.Start);
+                    filters.Add($"[{input}:a:{a}]atrim=start={Number(slice.Start)}:end={Number(slice.End)},asetpts=PTS-STARTPTS,aresample=48000,apad=whole_dur={duration},atrim=duration={duration}{label}");
+                    labels += label;
+                }
+                if (slices.Length > 1) filters.Add($"{labels}concat=n={slices.Length}:v=0:a=1[a{i}_{a}]");
                 concatInputs += $"[a{i}_{a}]";
             }
             if (baseline.AudioTracks == 0) {
@@ -423,7 +454,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         File.WriteAllText(graph, string.Join(';', filters));
         args.AddRange(["-filter_complex_threads", "1", await FilterFileOptionAsync(token), graph, "-map", "[outv]"]);
         for (int a = 0; a < baseline.AudioTracks; a++) args.AddRange(["-map", $"[outa{a}]"]);
-        args.AddRange(["-c:v", "libx264", "-preset", "veryfast", "-crf", config.Crf.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base:v", "1:1000000", "-threads", "2", "-c:a", pcmAudio ? "pcm_s16le" : "aac", "-b:a", "192k", "-ar", "48000", temporary]);
+        args.AddRange(["-c:v", "libx264", "-preset", "veryfast", "-crf", config.Crf.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base:v", "1:1000000", "-threads", "2", "-c:a", pcmAudio ? "pcm_s16le" : "aac", "-b:a", AudioBitrate(baseline), "-ar", "48000", temporary]);
         await FfmpegAsync(config.FfmpegPath, args, token, expected, verifyOutput ? progress?.Slice(0, 0.9) : progress, "encoding");
         if (verifyOutput) await ValidateAsync(temporary, expected, token, 0.15 + pieces.Count / 60.0, progress?.Slice(0.9, 0.1));
         File.Move(temporary, output, false);
@@ -497,7 +528,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         File.WriteAllText(graph, string.Join(';', filters));
         args.AddRange(["-filter_complex_threads", "1", await FilterFileOptionAsync(token), graph, "-map", "[v]"]);
         for (int a = 0; a < tracks; a++) args.AddRange(["-map", $"[a{a}]"]);
-        args.AddRange(["-c:v", "libx264", "-preset", "veryfast", "-crf", config.Crf.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base:v", "1:1000000", "-threads", "2", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", temporary]);
+        args.AddRange(["-c:v", "libx264", "-preset", "veryfast", "-crf", config.Crf.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base:v", "1:1000000", "-threads", "2", "-c:a", "aac", "-b:a", AudioBitrate(await ProbeAsync(sources[0], token)), "-ar", "48000", temporary]);
         await FfmpegAsync(config.FfmpegPath, args, token, expected, progress?.Slice(0, 0.9), "encoding");
         await ValidateAsync(temporary, expected, token, 0.1, progress?.Slice(0.9, 0.1));
         File.Move(temporary, output, false);

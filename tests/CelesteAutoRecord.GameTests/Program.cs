@@ -186,7 +186,7 @@ internal static partial class Program
             MediaExporter.ProcessAsync(Path.Combine(tools,"runtime","dotnet.exe"),[Path.Combine(tools,"worker","CelesteAutoRecord.Cli.dll"),"--help"],default).GetAwaiter().GetResult();
         }
         var configPath=Path.Combine(settingsRoot,"config with spaces.json");
-        var expected=new RecorderConfig { TimingMode = "Manual", OutputDirectory=Path.Combine(settingsRoot,"export folder"), ObsPort=4477, ObsPassword="fixture-private-password",
+        var expected=new RecorderConfig { TimingMode = "Manual", CalibrateAudio = false, OutputDirectory=Path.Combine(settingsRoot,"export folder"), ObsPort=4477, ObsPassword="fixture-private-password",
             FfmpegPath=Path.Combine(tools,"ffmpeg.exe"), FfprobePath=Path.Combine(tools,"ffprobe.exe"), BlackPixelThreshold=0.03, BlackPictureThreshold=0.96, CaptureOffsetMs=650, SyncObsClock=false, TelescopeCameraTolerancePixels=3.5, RemoveTelescopeSegments=true, CleanRawAfterExport=true, CompletionBufferMs=1250, SuspendAsDeath=false };
         JsonFiles.Save(configPath,expected);
         var obsPath=Path.Combine(settingsRoot,"obs-fixture.json"); File.WriteAllText(obsPath,"{\"server_enabled\":false}");
@@ -203,9 +203,11 @@ internal static partial class Program
         var defaultsPath=Path.Combine(settingsRoot,"fresh defaults.json");
         RunForm(defaultsPath,"Save");
         var defaults=RecorderConfig.Load(defaultsPath);
+        Check(defaults.CalibrateAudio, "New recordings should calibrate audio by default.");
         Check(defaults.BlackPictureThreshold==0.975 && defaults.CompletionBufferMs==5000 && defaults.SuspendAsDeath && !defaults.CleanRawAfterExport && !defaults.RemoveTelescopeSegments && defaults.RespawnDelayMs==0 && defaults.DeathGuardMs==0 && defaults.TimingMode=="Automatic" && defaults.IgnoreQuickRoomReturns,"Fresh configuration form disagrees with the new recording defaults.");
         foreach(var mode in new[]{"Construct","Save"}) RunForm(configPath,mode);
         var saved=RecorderConfig.Load(configPath);
+        Check(!saved.CalibrateAudio, "Form save lost the audio calibration opt-out.");
         Check(saved.OutputDirectory==expected.OutputDirectory && saved.ObsPort==4477 && saved.ObsPassword==expected.ObsPassword &&
             saved.RemoveBlackFrames && saved.BlackPixelThreshold==0.03 && saved.BlackPictureThreshold==0.96 && saved.CaptureOffsetMs==650 && !saved.SyncObsClock && saved.TelescopeCameraTolerancePixels==3.5 && saved.RemoveTelescopeSegments && saved.CleanRawAfterExport && saved.CompletionBufferMs==1250 && !saved.SuspendAsDeath,"Form save lost OBS, output or advanced timing/black/sync/camera/telescope/suspension settings.");
         // Force a child startup failure in the extracted fixture, without ever
@@ -253,6 +255,15 @@ internal static partial class Program
         Check(gate.StartTime(0) == 2, "Stable confirmation discarded the first visible frame.");
         gate.Reset(); gate.Ready(true, 3, 0); gate.Ready(false, 3.01, 0); gate.Ready(true, 4, 0); gate.Ready(true, 4.02, 0);
         Check(gate.StartTime(0) == 4 && gate.StartTime(100) == 4.1, "Interrupted visibility or explicit buffer was backfilled incorrectly.");
+        var cue = AudioSyncCalibration.CuePcm();
+        var pcm = new byte[AudioSyncCalibration.Rate * 4];
+        cue.CopyTo(pcm, 0);
+        Check(AudioSyncCalibration.Detect(pcm, 0) is >= -.005 and <= .005, "Generated calibration sound not recognized at zero lag.");
+        Array.Clear(pcm);
+        Check(AudioSyncCalibration.Detect(pcm, 0) == null, "Silence changed audio timing.");
+        cue.CopyTo(pcm, 0);
+        Array.Clear(pcm, AudioSyncCalibration.Rate * 2, cue.Length - AudioSyncCalibration.Rate * 2);
+        Check(AudioSyncCalibration.Detect(pcm, 0) == null, "Truncated cue changed audio timing.");
         var calibration = new CaptureCalibrationDisplay();
         level.Paused = false; level.Frozen = false; calibration.Begin(); calibration.Update(level);
         calibration.GameUpdated(10); calibration.MarkerRendered(10.025);

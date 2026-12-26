@@ -1,3 +1,9 @@
+# Validation of 1.4.1
+
+Run the core test executable with the media directory and `--issue1` for the focused tests. They encode two 60 FPS recordings with the first video timestamp 100 ms after the audio origin, +175 ms and −80 ms game audio offsets, and a second track without the calibration cue. The tests render with and without correction using the same cache, then split each source across the test event. They check both audio onsets to within 18 ms and require all 120 output frames. The library test covers recycling, restoring and purging an empty interrupted run, plus protection for live recordings, interrupted maps and unlisted raw files.
+
+The game tests check cue generation, silence, missing pulses and the settings round trip. To check a physical capture, record a short map with automatic timing and game sound enabled. Verify four pulses in the raw header, inspect `PictureCalibration.AudioTrackLags` in `session.json`, and compare a visible action and its sound in the final video. Repeat with a separate microphone track and with audio calibration disabled.
+
 # Validation of 1.4.0
 
 Upgrade140Tests uses a simulated OBS endpoint and encoded audiovisual fixtures. It covers 100 consecutive golden restarts in one recording, two completed maps sharing a journal, delayed output, menu inclusion, card idle removal, protection against menu-only footage, naming, collisions, rename receipts, manual join and preview, retry, selective cache cleanup, reference checks and recycle/restore. Run the core test executable with the media directory and --v140 for a focused run. The complete suite also covers earlier versions.

@@ -33,6 +33,7 @@ public sealed class RecorderConfig
     // Automatic measures markers in this recording. The legacy offset is used
     // only after explicitly selecting Manual; never add it to a measurement.
     public string TimingMode { get; set; } = "Automatic";
+    public bool CalibrateAudio { get; set; } = true;
     public int TimingProfileVersion { get; set; } = 2;
     public int CaptureOffsetMs { get; set; } = 0;
     [System.Text.Json.Serialization.JsonIgnore]

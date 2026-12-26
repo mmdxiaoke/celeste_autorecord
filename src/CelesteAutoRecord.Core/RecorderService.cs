@@ -385,9 +385,12 @@ public sealed class RecorderService : IAsyncDisposable
                 ctx.TimeOffset = ObsClock.EstimateOrDefault(ctx.Run.ClockSamples, ctx.TimeOffset);
             }
             if (config.TimingMode == "Automatic") {
+                if (config.CalibrateAudio) calibrationDisplay!.RequestAudioCue();
                 await Task.Delay(2000, shutdown.Token);
                 if (stopRequested) throw new OperationCanceledException("Calibration cancelled.");
                 run.PictureCalibration = new() { RecordingOffset = ctx.TimeOffset, Observations = calibrationDisplay!.Snapshot().ToList(),
+                    AudioCueStart = config.CalibrateAudio ? calibrationDisplay.AudioCueStart : null,
+                    AudioSyncError = config.CalibrateAudio && calibrationDisplay.AudioCueStart == null ? "Audio cue unavailable." : "",
                     HeaderEnd = RecordClock.Now + ctx.TimeOffset };
                 if (run.PictureCalibration.Observations.Count < 12) throw new IOException("Calibration overlay produced too few frames.");
                 calibrationDisplay.HideMarker();

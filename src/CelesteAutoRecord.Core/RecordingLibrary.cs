@@ -11,6 +11,15 @@ public static class RecordingLibrary
     private static readonly EnumerationOptions SafeTree = new() { RecurseSubdirectories = true,
         AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
     private static string Key(RunManifest r, MapRecording? m) => r.Id + ":" + m?.Id;
+    private static bool EmptyInterruption(RunManifest run)
+    {
+        // OBS may have created a file before the recorder journaled its name.
+        if (run.Maps.Count != 0 || run.RawFiles.Count != 0 || run.RawMedia.Count != 0) return false;
+        var raw = Path.Combine(run.Directory, "raw");
+        MediaExporter.EnsureOwned(run.Directory, Path.Combine(raw, ".probe"));
+        try { return !Directory.EnumerateFiles(raw, "*", SafeTree).Any(); }
+        catch (DirectoryNotFoundException) when (!Directory.Exists(raw)) { return true; }
+    }
     private static string Job(RunManifest r, MapRecording m)
     {
         if (!Guid.TryParseExact(m.Id, "N", out _)) throw new InvalidDataException("无效的地图编号");
@@ -43,10 +52,13 @@ public static class RecordingLibrary
                     run.OutputDirectory = output; run.Directory = dir;
                     var size = Directory.EnumerateFiles(dir, "*", SafeTree).Sum(p => new FileInfo(p).Length);
                     var raw = IntervalSources.RawPaths(run).FirstOrDefault(File.Exists) ?? "";
+                    var interrupted = parent == root && !run.RecordingStopped
+                        ? RecoveryJournal.Active(run) ? "录制中" : EmptyInterruption(run) ? "无区间" : "中断"
+                        : null;
                     foreach (var map in run.Maps.DefaultIfEmpty()) {
                         var status = map == null ? null : BackgroundProcessing.ReadStatus(Job(run, map));
                         var final = map == null ? "" : Final(run, map);
-                        var state = parent != root ? "回收站" : !run.RecordingStopped ? RecoveryJournal.Active(run) ? "录制中" : "中断" :
+                        var state = parent != root ? "回收站" : interrupted != null ? interrupted :
                             map == null ? "无区间" : map.IsLobby ? "大厅" : map.Interruption == "golden" ? "打金失败" :
                             map.Abandoned ? "已放弃" : map.PendingContinuationEntry != null ? "待续接" :
                             status?.State == "failed" ? "处理失败" : final.Length > 0 ? "已完成" :

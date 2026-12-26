@@ -1,4 +1,4 @@
-# 蔚蓝自动通关录像 · CelesteAutoRecord 1.4.0
+# 蔚蓝自动通关录像 · CelesteAutoRecord 1.4.1
 
 ## 如何录制
 
@@ -18,6 +18,7 @@
 - **成片更名**用于旧版已有项目的成片，支持批量选择。新成片采用“地图名 - 年月日 时分秒”，跨天使用起始录像时间，重名加序号。独立成片可在输出目录管理。
 - **清理缓存**删除可重新生成的编码缓存。**清理素材**会永久删除已验证且无其他依赖的原片，之后无法重新剪辑。清理和回收都需选全共享同一原片的记录。
 - **残余录像**筛选已放弃的挑战、已识别的大厅和无区间项目。旧版没有大厅标识的记录不能可靠反推类型，请对照原片判断。移至回收站后可以还原，永久删除只对回收站中的选中项目生效。两者都保留 Completed 中的成片。活动项目、存在关联的项目会受到保护。
+- 录制意外中断后，若没有活动录制、地图记录、原片登记或落盘原片，管理中心会将该项目显示为“无区间”。可在“残余录像”中选中它并移至回收站。即使清单尚未登记文件，raw 目录下已有原片的中断项目也会继续受到保护。
 
 **Continuous menu recording** keeps one raw file across maps. Press the finish shortcut twice (default Ctrl+F) in the lobby or menu to stop and export all completed maps. Disable continuous menus for immediate per-map processing. The Windows library interface is in Chinese.
 
@@ -53,6 +54,10 @@
 默认复活后缓冲和死亡前固定保护均改为 **0毫秒**；仍需通过存活、可见、转场与连续两次更新检查。确认后回填首次可见时刻，避免等待确认吃掉起步动作。旧60/120毫秒、死亡50毫秒默认值迁移为0，其他自定义缓冲保留。无成功片段的失败历史会汇总为计数；静止时不再积累相同位置，死亡时移交候选列表，清单流式写入，降低长时间录制的内存压力。
 
 新录像默认启用**自动画面校准**：每份原片开头显示约2秒的画面编号，关卡临时暂停，恢复后才开始有效游玩区间。封闭原片后直接读取编号对应的视频帧时间，统一校正本次的区间、位置候选和排除段。校准画面不会进入成片，保存退出及F6续录的每份原片都独立测量，不套用其他电脑的补偿。请让OBS完整捕获游戏及HUD；过度裁剪、镜像/旋转、非等比拉伸、严重丢帧或遮挡可能导致校准失败。失败明确报错、保留素材，可重试处理；不会猜测偏移后生成缺画面的成片。诊断保存在 session.json 的 PictureCalibration 中。
+
+1.4.1 默认同时开启**自动校准游戏声音**。画面校准期间，游戏会播放四声短音。可在“高级设置”单独关闭。关闭游戏音效或使用手动计时时不会播放。导出按每次录制、每条音轨分别测量固定偏移，支持声音提前最多 250 毫秒或滞后最多 600 毫秒。未识别出完整短音的音轨沿用原时间，画面校准仍可生效。旧录像没有短音，升级后无法自动补测。
+
+在 `session.json` 的 `PictureCalibration.AudioTrackLags` 中可按音轨顺序查看测量值（秒），正值表示声音滞后，`null` 表示未校正。诊断信息见 `AudioSyncError`。游戏与麦克风混在同一条音轨时会一起移动，建议分轨录制。中途改变 OBS 音频延迟或设备后请重新开始录制。
 
 **1.1.6 (English):** Automatic picture calibration is now the default. Each raw recording starts with about two seconds of checksummed frame markers while the level is temporarily paused. The markers map game timestamps directly to actual recorded video PTS; the calibration header is excluded from the final video. Every continuation records its own anchor. Automatic mode ignores old manual offsets and does not stack the previous tail correction. Missing/unstable markers fail explicitly and retain raw footage. Capture the whole game including its HUD, with uniform scaling. Respawn/death fixed buffers default to zero; stable visibility confirmation backfills the first visible timestamp. Custom overrides remain available. Timing precision is limited by recorded frame rate and capture jitter; real OBS playback still needs checking on your setup.
 

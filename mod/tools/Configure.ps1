@@ -11,7 +11,7 @@ $settings = [ordered]@{
     OutputDirectory = (Join-Path $videos 'CelesteAutoRecord')
     FfmpegPath = (Join-Path $MediaDirectory 'ffmpeg.exe'); FfprobePath = (Join-Path $MediaDirectory 'ffprobe.exe')
     TimingMode = 'Automatic'; TimingProfileVersion = 2; CaptureOffsetMs = 0; SyncObsClock = $true; RespawnDelayMs = 0; RespawnTimingProfileVersion = 2; IgnoreQuickRoomReturns = $true; DeathGuardMs = 0; PostRollSeconds = 1; CompletionBufferMs = 5000
-    Crf = 18; CleanRawAfterExport = $false; RemoveBlackFrames = $true; SuspendAsDeath = $true
+    Crf = 18; CleanRawAfterExport = $false; RemoveBlackFrames = $true; SuspendAsDeath = $true; CalibrateAudio = $true
     BlackDetectionProfileVersion = 2; BlackPixelThreshold = 0.05; BlackPictureThreshold = 0.975
     TelescopeCameraTolerancePixels = 2; RemoveTelescopeSegments = $false
 }
@@ -119,12 +119,16 @@ $automatic = New-Object Windows.Forms.CheckBox
 $automatic.Text='自动画面校准（推荐，每份原片开头约2秒，成片不含标记）'; $automatic.Checked=$settings.TimingMode -eq 'Automatic'
 $automatic.Location=New-Object Drawing.Point(15,615); $automatic.Size=New-Object Drawing.Size(650,30); $advanced.Controls.Add($automatic)
 $controls.CaptureOffsetMs.Enabled = -not $automatic.Checked
-$automatic.Add_CheckedChanged({ $controls.CaptureOffsetMs.Enabled = -not $automatic.Checked })
+$audioSync = New-Object Windows.Forms.CheckBox
+$audioSync.Text='自动校准游戏声音（片头播放四声短音，只调整检测到短音的音轨）'
+$audioSync.Checked=[bool]$settings.CalibrateAudio; $audioSync.Enabled=$automatic.Checked
+$audioSync.Location=New-Object Drawing.Point(15,655); $audioSync.Size=New-Object Drawing.Size(650,30); $advanced.Controls.Add($audioSync)
+$automatic.Add_CheckedChanged({ $controls.CaptureOffsetMs.Enabled = -not $automatic.Checked; $audioSync.Enabled=$automatic.Checked })
 $tip=New-Object Windows.Forms.Label
 $tip.Text='自动模式按本次OBS画面测量时间，忽略旧手动补偿；校准失败保留原片并报错。请完整捕获游戏画面及HUD。' + [Environment]::NewLine + '关闭自动校准才使用手动补偿，正数向后移动剪辑时间；每台设备单独调整。' + [Environment]::NewLine + '复活/死亡固定缓冲默认0，仍检查存活、可见、转场及连续两帧；复活起点回填首次可见时刻。' + [Environment]::NewLine + '亮度越大、画面比例越小，黑屏判定越宽松；过宽会误删暗景。望远镜回位容差默认2像素。'
 $tip.Text += [Environment]::NewLine + '关卡结束缓冲默认 5000 毫秒，范围 0–5000；有结算图时从图片完整显示后开始计时。'
 $tip.Text += [Environment]::NewLine + 'F6 / 保存退出默认按死亡规则截断；续录时按当前复活点确定接点，未确认成功的尝试不保留。'
-$tip.Location=New-Object Drawing.Point(15,655); $tip.Size=New-Object Drawing.Size(650,210); $advanced.Controls.Add($tip)
+$tip.Location=New-Object Drawing.Point(15,695); $tip.Size=New-Object Drawing.Size(650,210); $advanced.Controls.Add($tip)
 $save=New-Object Windows.Forms.Button
 $save.Text='保存设置'; $save.Location=New-Object Drawing.Point(545,485); $save.Size=New-Object Drawing.Size(170,40)
 function Save-AutoRecordSettings {
@@ -143,6 +147,7 @@ function Save-AutoRecordSettings {
         $settings.RemoveBlackFrames=$black.Checked
         $settings.SyncObsClock=$clock.Checked
         $settings.TimingMode=if ($automatic.Checked) { 'Automatic' } else { 'Manual' }
+        $settings.CalibrateAudio=$audioSync.Checked
         $settings.RemoveTelescopeSegments=$telescope.Checked
         $settings.SuspendAsDeath=$suspend.Checked
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ConfigPath))) | Out-Null

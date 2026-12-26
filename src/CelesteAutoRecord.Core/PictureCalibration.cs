@@ -16,6 +16,9 @@ public sealed class PictureCalibration
     public int MatchedFrames { get; set; }
     public double HeaderEnd { get; set; }
     public List<MarkerObservation> Observations { get; set; } = [];
+    public double? AudioCueStart { get; set; }
+    public List<double?> AudioTrackLags { get; set; } = [];
+    public string AudioSyncError { get; set; } = "";
     public string Error { get; set; } = "";
 }
 
@@ -24,6 +27,8 @@ public sealed class PictureCalibration
 public interface ICaptureCalibrationDisplay
 {
     void Begin();
+    void RequestAudioCue() { }
+    double? AudioCueStart => null;
     IReadOnlyList<MarkerObservation> Snapshot();
     void HideMarker();
     double? CleanFrameTime { get; }
@@ -128,6 +133,7 @@ public static class PictureClockCalibration
             var info = await new MediaExporter(config).ProbeClosedAsync(run, source, token);
             var frames = await ReadAsync(source, info, config, token);
             Apply(run, frames, info.FrameDuration);
+            await AudioSyncCalibration.MeasureAsync(calibration, source, info, config, token);
         } catch (Exception ex) when (ex is not OperationCanceledException) {
             calibration.State = "failed"; calibration.Error = ex.Message;
             throw new InvalidDataException("Automatic picture calibration failed; raw footage retained. " + ex.Message, ex);

@@ -38,6 +38,9 @@ internal static partial class Program
                 JsonFiles.Save(Path.Combine(testRoot, "report.json"), new { PassedScenarioGroups = passed, Focus = "crash continuation", GamePlaybackTested = false });
                 Console.WriteLine($"PASS: {passed} scenario groups. Evidence: {testRoot}"); return 0;
             }
+            await Test("per-source game audio calibration and unaffected second track", AudioCalibrationMedia);
+            await Test("empty interrupted project recycle, restore and purge", EmptyInterruptedRecording);
+            if (args.Contains("--issue1")) return 0;
             await Test("picture marker checksums, automatic/manual isolation, migration and last-live death boundaries", PictureTimingRules);
             await Test("verified publication retries transient Windows sharing conflicts and retains both files on persistent failure", TransientPublish);
             await Test("1.5s room returns suppress only checkpoints; death/collection interrupt and timestamps survive buffering", QuickRoomReturns);
