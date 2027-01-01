@@ -40,6 +40,7 @@ internal static partial class Program
             }
             await Test("per-source game audio calibration and unaffected second track", AudioCalibrationMedia);
             await Test("empty interrupted project recycle, restore and purge", EmptyInterruptedRecording);
+            await Test("video decoder thread budget is bounded and divided across inputs", DecoderThreadBudget);
             if (args.Contains("--issue1")) return 0;
             await Test("picture marker checksums, automatic/manual isolation, migration and last-live death boundaries", PictureTimingRules);
             await Test("verified publication retries transient Windows sharing conflicts and retains both files on persistent failure", TransientPublish);
