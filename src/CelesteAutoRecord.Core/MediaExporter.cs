@@ -17,6 +17,13 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         return filterFileOption = help.Contains("-filter_complex_script", StringComparison.Ordinal) ? "-filter_complex_script" : "-/filter_complex";
     }
     private static string Number(double value) => value.ToString("0.000000", CultureInfo.InvariantCulture);
+    internal static string VideoDecoderThreads(int inputs = 1, int? processorCount = null)
+    {
+        if (inputs <= 0) throw new ArgumentOutOfRangeException(nameof(inputs));
+        var cores = Math.Max(1, processorCount ?? Environment.ProcessorCount);
+        var budget = Math.Min(8, Math.Max(1, cores / 2));
+        return Math.Max(1, budget / inputs).ToString(CultureInfo.InvariantCulture);
+    }
     public async Task CheckToolsAsync(CancellationToken token)
     {
         await ProcessAsync(config.FfmpegPath, ["-version"], token);
@@ -412,7 +419,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         if (File.Exists(output)) { await ValidateAsync(output, expected, token, 0.15 + pieces.Count / 60.0, progress); return; }
         var temporary = output + "." + Guid.NewGuid().ToString("N") + ".part.mkv";
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-n", "-copyts" };
-        foreach (var piece in pieces) args.AddRange(["-seek_timestamp", "1", "-ss", Number(Math.Max(0, piece.Start - 1)), "-threads", "1", "-i", piece.Path]);
+        foreach (var piece in pieces) args.AddRange(["-seek_timestamp", "1", "-ss", Number(Math.Max(0, piece.Start - 1)), "-threads:v", VideoDecoderThreads(pieces.Count), "-threads:a", "1", "-i", piece.Path]);
         var filters = new List<string>();
         var concatInputs = "";
         var concatTracks = Math.Max(1, baseline.AudioTracks);
@@ -508,7 +515,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
             expected += info.VideoDuration;
             if (tracks < 0) tracks = info.AudioTracks;
             if (tracks != info.AudioTracks) throw new InvalidDataException("Saved clips have incompatible audio tracks.");
-            args.AddRange(["-threads", "1", "-i", sources[i]]);
+            args.AddRange(["-threads:v", VideoDecoderThreads(sources.Count), "-threads:a", "1", "-i", sources[i]]);
             filters.Add($"[{i}:v:0]setpts=PTS-STARTPTS[v{i}]");
             inputs += $"[v{i}]";
             for (int a = 0; a < tracks; a++) {
@@ -543,7 +550,7 @@ public sealed class MediaExporter(RecorderConfig config, bool persistMetadata = 
         if (validated.TryGetValue(path, out var checkedFile) && checkedFile.File == stamp && (!rejectBlackFrames || checkedFile.BlackChecked)) {
             progress?.Complete("verifying"); return;
         }
-        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-threads", "1", "-i", path, "-map", "0" };
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-threads:v", VideoDecoderThreads(), "-threads:a", "1", "-i", path, "-map", "0" };
         if (rejectBlackFrames) args.AddRange(["-vf", BlackFrameCleaner.Filter(config)]);
         args.AddRange(["-fps_mode", "passthrough", "-enc_time_base:v", "1:1000000", "-f", "null", "-"]);
         var metadata = await FfmpegAsync(config.FfmpegPath, args, token,

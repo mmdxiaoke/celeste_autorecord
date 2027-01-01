@@ -29,7 +29,7 @@ public sealed class BlackFrameCleaner(RecorderConfig config, bool encodingSafety
             throw new InvalidDataException("Invalid black-detection interval.");
         static string N(double value) => value.ToString("0.000000", CultureInfo.InvariantCulture);
         var metadata = await MediaExporter.FfmpegAsync(config.FfmpegPath,
-            ["-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-copyts", "-seek_timestamp", "1", "-ss", N(Math.Max(0, range.Start - 1)), "-t", N(range.End - Math.Max(0, range.Start - 1) + info.FrameDuration), "-threads", "1", "-i", input,
+            ["-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-copyts", "-seek_timestamp", "1", "-ss", N(Math.Max(0, range.Start - 1)), "-t", N(range.End - Math.Max(0, range.Start - 1) + info.FrameDuration), "-threads:v", MediaExporter.VideoDecoderThreads(), "-threads:a", "1", "-i", input,
              "-map", "0:v:0", "-an", "-vf", $"trim=start={N(range.Start)}:end={N(range.End)}," + Filter(config, encodingSafety),
              "-fps_mode", "passthrough", "-enc_time_base:v", "1:1000000", "-f", "null", "-"], token, range.End - range.Start, progress, "scanning_black", range.Start);
         return Parse(metadata, range.End);
